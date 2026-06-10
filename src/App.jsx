@@ -350,53 +350,20 @@ export default function App() {
               </div>
             )}
 
-            {/* Add collaborator */}
-            <Card>
-              <h3 style={{ fontSize: 18, fontWeight: 900, color: "var(--text)", marginBottom: 4 }}>
-                ¿Colaboraste en RuTampico?
-              </h3>
-              <p style={{ color: "var(--text-muted)", fontSize: 14, marginBottom: 20 }}>
-                Agrega tu nombre a la lista.
-              </p>
-
-              {colabSuccess && (
-                <Alert color="var(--green)" bg="var(--green-soft)" icon="check_circle">
-                  ¡Colaborador agregado exitosamente!
-                </Alert>
-              )}
-
-              <Row2>
-                <Field label="Nombre *">
-                  <input value={colabForm.nombre} onChange={e => setColabForm(f => ({ ...f, nombre: e.target.value }))}
-                    placeholder="Tu nombre completo" />
-                </Field>
-                <Field label="Rol *">
-                  <input value={colabForm.rol} onChange={e => setColabForm(f => ({ ...f, rol: e.target.value }))}
-                    placeholder="Dev, Diseño, QA..." />
-                </Field>
-              </Row2>
-              <Field label="Descripción (opcional)">
-                <textarea value={colabForm.descripcion} onChange={e => setColabForm(f => ({ ...f, descripcion: e.target.value }))}
-                  placeholder="¿En qué contribuiste?" rows={2} />
-              </Field>
-              <Row2>
-                <Field label="Usuario GitHub (opcional)">
-                  <input value={colabForm.github} onChange={e => setColabForm(f => ({ ...f, github: e.target.value }))}
-                    placeholder="tuusuario" />
-                </Field>
-                <Field label="URL LinkedIn (opcional)">
-                  <input value={colabForm.linkedin} onChange={e => setColabForm(f => ({ ...f, linkedin: e.target.value }))}
-                    placeholder="linkedin.com/in/..." />
-                </Field>
-              </Row2>
-              <Field label="URL de foto/avatar (opcional)">
-                <input value={colabForm.avatar} onChange={e => setColabForm(f => ({ ...f, avatar: e.target.value }))}
-                  placeholder="https://..." />
-              </Field>
-              <PrimaryBtn onClick={handleColabSubmit} disabled={colabSending} icon="person_add">
-                {colabSending ? "Guardando..." : "Agregar colaborador"}
-              </PrimaryBtn>
-            </Card>
+            {/* Info: only admins can add collaborators */}
+            <div style={{
+              display: "flex", alignItems: "center", gap: 10,
+              padding: "14px 16px", borderRadius: "var(--r-lg)",
+              background: "var(--primary-soft)", border: "1.5px solid rgba(16,74,240,0.2)",
+            }}>
+              <span className="material-symbols-outlined"
+                style={{ fontSize: 20, color: "var(--primary)", flexShrink: 0, fontVariationSettings: "'FILL' 1" }}>
+                admin_panel_settings
+              </span>
+              <span style={{ fontSize: 14, fontWeight: 600, color: "var(--primary)", lineHeight: 1.5 }}>
+                Solo los administradores pueden agregar colaboradores. Accede al panel de administración para hacerlo.
+              </span>
+            </div>
           </div>
         )}
       </main>
@@ -519,20 +486,72 @@ export default function App() {
                   </div>
                 )}
                 {adminTab === "colaboradores" && (
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                    {colaboradores.length === 0 && !loadingData && (
-                      <p style={{ gridColumn: "1/-1", color: "var(--text-muted)", padding: 24 }}>Sin colaboradores aún.</p>
-                    )}
-                    {colaboradores.map(c => (
-                      <div key={c.id} style={{
-                        background: "var(--surface-low)", borderRadius: "var(--r-lg)",
-                        padding: 14, border: "1.5px solid var(--outline)",
-                      }}>
-                        <div style={{ fontWeight: 800, fontSize: 14 }}>{c.nombre}</div>
-                        <div style={{ fontSize: 12, color: "var(--primary)", fontWeight: 700, marginBottom: 4 }}>{c.rol}</div>
-                        {c.descripcion && <p style={{ fontSize: 12, color: "var(--text-muted)" }}>{c.descripcion}</p>}
-                      </div>
-                    ))}
+                  <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                    {/* Existing collaborators list */}
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                      {colaboradores.length === 0 && !loadingData && (
+                        <p style={{ gridColumn: "1/-1", color: "var(--text-muted)", padding: 24 }}>Sin colaboradores aún.</p>
+                      )}
+                      {colaboradores.map(c => (
+                        <div key={c.id} style={{
+                          background: "var(--surface-low)", borderRadius: "var(--r-lg)",
+                          padding: 14, border: "1.5px solid var(--outline)",
+                        }}>
+                          <div style={{ fontWeight: 800, fontSize: 14 }}>{c.nombre}</div>
+                          <div style={{ fontSize: 12, color: "var(--primary)", fontWeight: 700, marginBottom: 4 }}>{c.rol}</div>
+                          {c.descripcion && <p style={{ fontSize: 12, color: "var(--text-muted)" }}>{c.descripcion}</p>}
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Add collaborator form (admin only) */}
+                    <div style={{
+                      background: "var(--surface-low)", borderRadius: "var(--r-xl)",
+                      padding: 20, border: "1.5px solid var(--outline)",
+                      display: "flex", flexDirection: "column", gap: 14,
+                    }}>
+                      <h4 style={{ fontSize: 16, fontWeight: 900, color: "var(--text)", margin: 0 }}>
+                        Agregar colaborador
+                      </h4>
+
+                      {colabSuccess && (
+                        <Alert color="var(--green)" bg="var(--green-soft)" icon="check_circle">
+                          ¡Colaborador agregado exitosamente!
+                        </Alert>
+                      )}
+
+                      <Row2>
+                        <Field label="Nombre *">
+                          <input value={colabForm.nombre} onChange={e => setColabForm(f => ({ ...f, nombre: e.target.value }))}
+                            placeholder="Nombre completo" />
+                        </Field>
+                        <Field label="Rol *">
+                          <input value={colabForm.rol} onChange={e => setColabForm(f => ({ ...f, rol: e.target.value }))}
+                            placeholder="Dev, Diseño, QA..." />
+                        </Field>
+                      </Row2>
+                      <Field label="Descripción (opcional)">
+                        <textarea value={colabForm.descripcion} onChange={e => setColabForm(f => ({ ...f, descripcion: e.target.value }))}
+                          placeholder="¿En qué contribuyó?" rows={2} />
+                      </Field>
+                      <Row2>
+                        <Field label="Usuario GitHub (opcional)">
+                          <input value={colabForm.github} onChange={e => setColabForm(f => ({ ...f, github: e.target.value }))}
+                            placeholder="tuusuario" />
+                        </Field>
+                        <Field label="URL LinkedIn (opcional)">
+                          <input value={colabForm.linkedin} onChange={e => setColabForm(f => ({ ...f, linkedin: e.target.value }))}
+                            placeholder="linkedin.com/in/..." />
+                        </Field>
+                      </Row2>
+                      <Field label="URL de foto/avatar (opcional)">
+                        <input value={colabForm.avatar} onChange={e => setColabForm(f => ({ ...f, avatar: e.target.value }))}
+                          placeholder="https://..." />
+                      </Field>
+                      <PrimaryBtn onClick={handleColabSubmit} disabled={colabSending} icon="person_add">
+                        {colabSending ? "Guardando..." : "Agregar colaborador"}
+                      </PrimaryBtn>
+                    </div>
                   </div>
                 )}
               </>
