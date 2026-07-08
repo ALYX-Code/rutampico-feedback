@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { initializeApp } from "firebase/app";
 import {
   getFirestore, collection, addDoc, getDocs,
-  serverTimestamp, query, orderBy,
+  serverTimestamp, query, orderBy, doc, updateDoc,
 } from "firebase/firestore";
 import "./index.css";
 
@@ -36,10 +36,54 @@ const initialForm = {
   nombre: "", email: "", tipo: "", prioridad: "media",
   titulo: "", descripcion: "", pasos: "", dispositivo: "", version: "",
 };
+const emptyColabForm = {
+  nombre: "", rol: "", descripcion: "", github: "", linkedin: "", avatar: "",
+};
+const ADMIN_TABS = [
+  { key: "reportes", label: "Reportes" },
+  { key: "bugs", label: "Bugs" },
+  { key: "colaboradores", label: "Colaboradores" },
+];
+const REPORT_FIELD_LABELS = {
+  id: "ID",
+  fecha: "Fecha",
+  estado: "Estado",
+  tipo: "Tipo",
+  prioridad: "Prioridad",
+  nombre: "Nombre",
+  email: "Email",
+  titulo: "Titulo",
+  descripcion: "Descripcion",
+  pasos: "Pasos",
+  dispositivo: "Dispositivo",
+  version: "Version",
+};
+const KNOWN_REPORT_FIELDS = Object.keys(REPORT_FIELD_LABELS);
 
 /* ── Helpers ──────────────────────────────── */
 const getInitials = (name) =>
   name.split(" ").map((w) => w[0]).join("").toUpperCase().slice(0, 2);
+
+const formatDate = (value) => {
+  if (!value) return "Sin fecha";
+  const date = typeof value.toDate === "function" ? value.toDate() : new Date(value);
+  if (Number.isNaN(date.getTime())) return "Sin fecha";
+  return date.toLocaleString("es-MX", { dateStyle: "medium", timeStyle: "short" });
+};
+
+const formatValue = (value) => {
+  if (value === undefined || value === null || value === "") return "Sin dato";
+  if (typeof value?.toDate === "function") return formatDate(value);
+  if (Array.isArray(value)) return value.length ? value.join(", ") : "Sin dato";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+};
+
+const getTypeLabel = (tipo) =>
+  TIPO_OPTIONS.find((o) => o.value === tipo)?.label || tipo || "Sin tipo";
+
+const getPriority = (prioridad) =>
+  PRIORIDAD_OPTIONS.find((o) => o.value === prioridad);
 
 /* ── Main App ─────────────────────────────── */
 export default function App() {
@@ -55,11 +99,15 @@ export default function App() {
   const [adminPass,     setAdminPass]     = useState("");
   const [adminAuth,     setAdminAuth]     = useState(false);
   const [adminTab,      setAdminTab]      = useState("reportes");
-  const [colabForm,     setColabForm]     = useState({
-    nombre: "", rol: "", descripcion: "", github: "", linkedin: "", avatar: "",
-  });
+  const [colabForm,     setColabForm]     = useState(emptyColabForm);
   const [colabSending, setColabSending] = useState(false);
   const [colabSuccess, setColabSuccess] = useState(false);
+  const [editingColabId, setEditingColabId] = useState("");
+  const [editingColabForm, setEditingColabForm] = useState(emptyColabForm);
+  const [colabEditSending, setColabEditSending] = useState(false);
+  const [colabEditSuccess, setColabEditSuccess] = useState(false);
+
+  const bugReportes = reportes.filter((r) => r.tipo === "bug");
 
   const handleChange = (e) =>
     setForm((f) => ({ ...f, [e.target.name]: e.target.value }));
@@ -87,11 +135,17 @@ export default function App() {
       setReportes(rSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
       const cSnap = await getDocs(collection(db, "colaboradores"));
       setColaboradores(cSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
-    } catch {}
+    } catch (err) {
+      console.error("Error loading admin data", err);
+    }
     setLoadingData(false);
   };
 
-  useEffect(() => { if (tab === "colaboradores") fetchData(); }, [tab]);
+  useEffect(() => {
+    if (tab !== "colaboradores") return;
+    const timer = setTimeout(fetchData, 0);
+    return () => clearTimeout(timer);
+  }, [tab]);
 
   const handleColabSubmit = async () => {
     if (!colabForm.nombre || !colabForm.rol) return;
@@ -99,11 +153,51 @@ export default function App() {
     try {
       await addDoc(collection(db, "colaboradores"), { ...colabForm, fecha: serverTimestamp() });
       setColabSuccess(true);
-      setColabForm({ nombre: "", rol: "", descripcion: "", github: "", linkedin: "", avatar: "" });
+      setColabForm(emptyColabForm);
       fetchData();
       setTimeout(() => setColabSuccess(false), 3000);
-    } catch {}
+    } catch (err) {
+      console.error("Error saving collaborator", err);
+    }
     setColabSending(false);
+  };
+
+  const startEditColab = (colab) => {
+    setEditingColabId(colab.id);
+    setEditingColabForm({
+      nombre: colab.nombre || "",
+      rol: colab.rol || "",
+      descripcion: colab.descripcion || "",
+      github: colab.github || "",
+      linkedin: colab.linkedin || "",
+      avatar: colab.avatar || "",
+    });
+    setColabEditSuccess(false);
+  };
+
+  const cancelEditColab = () => {
+    setEditingColabId("");
+    setEditingColabForm(emptyColabForm);
+    setColabEditSuccess(false);
+  };
+
+  const handleColabUpdate = async () => {
+    if (!editingColabId || !editingColabForm.nombre || !editingColabForm.rol) return;
+    setColabEditSending(true);
+    try {
+      await updateDoc(doc(db, "colaboradores", editingColabId), {
+        ...editingColabForm,
+        fechaActualizacion: serverTimestamp(),
+      });
+      setColabEditSuccess(true);
+      setEditingColabId("");
+      setEditingColabForm(emptyColabForm);
+      fetchData();
+      setTimeout(() => setColabEditSuccess(false), 3000);
+    } catch (err) {
+      console.error("Error updating collaborator", err);
+    }
+    setColabEditSending(false);
   };
 
   const handleAdminAuth = () => {
@@ -126,18 +220,15 @@ export default function App() {
       }}>
         <div style={{ maxWidth: 680, margin: "0 auto", height: 64, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           {/* Brand */}
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <div style={{
-              width: 38, height: 38, borderRadius: "50%",
-              background: "rgba(16,74,240,0.10)",
-              display: "flex", alignItems: "center", justifyContent: "center",
-            }}>
-              <span className="material-symbols-outlined" style={{ color: "var(--primary)", fontSize: 22 }}>directions_bus</span>
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", justifyContent: "center", gap: 2, minWidth: 0 }}>
+            <div style={{ width: 150, height: 24, overflow: "hidden", display: "flex", alignItems: "center" }}>
+              <img
+                src="/rutampicoOficial.svg"
+                alt="RuTampico"
+                style={{ width: 178, maxWidth: "none", display: "block", transform: "translateX(-11px)" }}
+              />
             </div>
-            <div>
-              <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.12em", textTransform: "uppercase", color: "var(--primary)", lineHeight: 1 }}>ruTampico</div>
-              <div style={{ fontSize: 15, fontWeight: 700, color: "var(--text)", lineHeight: 1.2, marginTop: 2 }}>Feedback</div>
-            </div>
+            <div style={{ marginLeft: 5, fontSize: 15, fontWeight: 700, color: "var(--text)", lineHeight: 1.2 }}>Feedback</div>
           </div>
           {/* Admin btn */}
           <button onClick={() => setShowAdmin(true)} style={{
@@ -161,7 +252,6 @@ export default function App() {
             <button key={t.key} onClick={() => setTab(t.key)} style={{
               display: "flex", alignItems: "center", gap: 6,
               padding: "10px 16px",
-              borderBottom: tab === t.key ? "2.5px solid var(--primary)" : "2.5px solid transparent",
               background: "none", border: "none",
               borderBottom: tab === t.key ? "2.5px solid var(--primary)" : "2.5px solid transparent",
               color: tab === t.key ? "var(--primary)" : "var(--text-muted)",
@@ -380,7 +470,7 @@ export default function App() {
       {/* ══ ADMIN MODAL ═════════════════════ */}
       {showAdmin && (
         <div
-          onClick={(e) => e.target === e.currentTarget && (setShowAdmin(false), setAdminAuth(false), setAdminPass(""))}
+          onClick={(e) => e.target === e.currentTarget && (setShowAdmin(false), setAdminAuth(false), setAdminPass(""), cancelEditColab())}
           style={{
             position: "fixed", inset: 0,
             background: "rgba(11,27,64,0.5)", backdropFilter: "blur(6px)",
@@ -418,7 +508,7 @@ export default function App() {
               <>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
                   <h3 style={{ fontSize: 20, fontWeight: 900 }}>Panel Admin</h3>
-                  <button onClick={() => { setShowAdmin(false); setAdminAuth(false); setAdminPass(""); }} style={{
+                  <button onClick={() => { setShowAdmin(false); setAdminAuth(false); setAdminPass(""); cancelEditColab(); }} style={{
                     display: "flex", alignItems: "center", gap: 4,
                     padding: "8px 14px", borderRadius: "var(--r-pill)",
                     background: "var(--surface-low)", border: "1.5px solid var(--outline)",
@@ -430,16 +520,16 @@ export default function App() {
                 </div>
 
                 {/* Admin tabs */}
-                <div style={{ display: "flex", gap: 8, marginBottom: 20 }}>
-                  {["reportes", "colaboradores"].map(t => (
-                    <button key={t} onClick={() => setAdminTab(t)} style={{
+                <div style={{ display: "flex", gap: 8, marginBottom: 20, flexWrap: "wrap" }}>
+                  {ADMIN_TABS.map(t => (
+                    <button key={t.key} onClick={() => setAdminTab(t.key)} style={{
                       padding: "9px 18px", borderRadius: "var(--r-pill)",
                       border: "2px solid",
-                      borderColor: adminTab === t ? "var(--primary)" : "var(--outline)",
-                      background: adminTab === t ? "var(--primary-soft)" : "var(--surface-low)",
-                      color: adminTab === t ? "var(--primary)" : "var(--text-muted)",
+                      borderColor: adminTab === t.key ? "var(--primary)" : "var(--outline)",
+                      background: adminTab === t.key ? "var(--primary-soft)" : "var(--surface-low)",
+                      color: adminTab === t.key ? "var(--primary)" : "var(--text-muted)",
                       fontSize: 14, fontWeight: 800, transition: "all 0.15s",
-                    }}>{t.charAt(0).toUpperCase() + t.slice(1)}</button>
+                    }}>{t.label}</button>
                   ))}
                 </div>
 
@@ -447,10 +537,30 @@ export default function App() {
 
                 {adminTab === "reportes" && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    <div style={{
+                      display: "flex", justifyContent: "space-between", alignItems: "center",
+                      gap: 12, flexWrap: "wrap", marginBottom: 4,
+                    }}>
+                      <div>
+                        <h4 style={{ fontSize: 16, fontWeight: 900, margin: 0 }}>Reportes completos</h4>
+                        <p style={{ color: "var(--text-muted)", fontSize: 12, marginTop: 2 }}>
+                          {reportes.length} reportes registrados
+                        </p>
+                      </div>
+                      <button onClick={() => setAdminTab("bugs")} style={{
+                        display: "flex", alignItems: "center", gap: 6,
+                        padding: "9px 14px", borderRadius: "var(--r-pill)",
+                        background: "var(--primary)", color: "#fff", border: "none",
+                        fontSize: 13, fontWeight: 800,
+                      }}>
+                        <span className="material-symbols-outlined" style={{ fontSize: 18 }}>table_view</span>
+                        Bugs ({bugReportes.length})
+                      </button>
+                    </div>
                     {reportes.length === 0 && !loadingData && (
                       <p style={{ color: "var(--text-muted)", textAlign: "center", padding: 32 }}>Sin reportes aún.</p>
                     )}
-                    {reportes.map(r => {
+                    {reportes.length < 0 && reportes.map(r => {
                       const p = PRIORIDAD_OPTIONS.find(o => o.value === r.prioridad);
                       return (
                         <div key={r.id} style={{
@@ -483,7 +593,11 @@ export default function App() {
                         </div>
                       );
                     })}
+                    {reportes.map(r => <ReportCardFull key={r.id} r={r} />)}
                   </div>
+                )}
+                {adminTab === "bugs" && (
+                  <BugReportsTable reportes={bugReportes} />
                 )}
                 {adminTab === "colaboradores" && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -493,16 +607,34 @@ export default function App() {
                         <p style={{ gridColumn: "1/-1", color: "var(--text-muted)", padding: 24 }}>Sin colaboradores aún.</p>
                       )}
                       {colaboradores.map(c => (
-                        <div key={c.id} style={{
-                          background: "var(--surface-low)", borderRadius: "var(--r-lg)",
-                          padding: 14, border: "1.5px solid var(--outline)",
-                        }}>
-                          <div style={{ fontWeight: 800, fontSize: 14 }}>{c.nombre}</div>
-                          <div style={{ fontSize: 12, color: "var(--primary)", fontWeight: 700, marginBottom: 4 }}>{c.rol}</div>
-                          {c.descripcion && <p style={{ fontSize: 12, color: "var(--text-muted)" }}>{c.descripcion}</p>}
-                        </div>
+                        <AdminColabCard key={c.id} c={c} onEdit={() => startEditColab(c)} />
                       ))}
                     </div>
+
+                    {colabEditSuccess && (
+                      <Alert color="var(--green)" bg="var(--green-soft)" icon="check_circle">
+                        Colaborador actualizado.
+                      </Alert>
+                    )}
+
+                    {editingColabId && (
+                      <div style={{
+                        background: "var(--surface-low)", borderRadius: "var(--r-xl)",
+                        padding: 20, border: "1.5px solid var(--outline)",
+                        display: "flex", flexDirection: "column", gap: 14,
+                      }}>
+                        <h4 style={{ fontSize: 16, fontWeight: 900, color: "var(--text)", margin: 0 }}>
+                          Editar colaborador
+                        </h4>
+                        <ColabFormFields form={editingColabForm} setForm={setEditingColabForm} />
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                          <SecondaryBtn onClick={cancelEditColab} icon="close">Cancelar</SecondaryBtn>
+                          <PrimaryBtn onClick={handleColabUpdate} disabled={colabEditSending} icon="save">
+                            {colabEditSending ? "Guardando..." : "Guardar cambios"}
+                          </PrimaryBtn>
+                        </div>
+                      </div>
+                    )}
 
                     {/* Add collaborator form (admin only) */}
                     <div style={{
@@ -645,6 +777,246 @@ function PrimaryBtn({ onClick, disabled, icon, children }) {
       {icon && <span className="material-symbols-outlined" style={{ fontSize: 20 }}>{icon}</span>}
       {children}
     </button>
+  );
+}
+
+function SecondaryBtn({ onClick, icon, children }) {
+  return (
+    <button onClick={onClick} style={{
+      width: "100%", padding: "15px",
+      borderRadius: "var(--r-pill)",
+      background: "var(--surface)",
+      color: "var(--text-muted)",
+      border: "1.5px solid var(--outline)",
+      fontSize: 15, fontWeight: 800,
+      display: "flex", alignItems: "center", justifyContent: "center", gap: 8,
+    }}>
+      {icon && <span className="material-symbols-outlined" style={{ fontSize: 20 }}>{icon}</span>}
+      {children}
+    </button>
+  );
+}
+
+function ReportCardFull({ r }) {
+  const p = getPriority(r.prioridad);
+  const extraFields = Object.entries(r).filter(([key]) => !KNOWN_REPORT_FIELDS.includes(key));
+
+  return (
+    <div style={{
+      background: "var(--surface-low)", borderRadius: "var(--r-lg)",
+      padding: "16px", border: "1.5px solid var(--outline)",
+      display: "flex", flexDirection: "column", gap: 12,
+    }}>
+      <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+        <div>
+          <div style={{ fontWeight: 900, fontSize: 16, color: "var(--text)", lineHeight: 1.3 }}>
+            {r.titulo || "Sin titulo"}
+          </div>
+          <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
+            {formatDate(r.fecha)}
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "flex-start" }}>
+          {p && (
+            <span style={{
+              fontSize: 11, fontWeight: 800, padding: "3px 9px",
+              borderRadius: "var(--r-pill)", background: p.bg, color: p.color,
+            }}>{p.label.toUpperCase()}</span>
+          )}
+          <span style={{
+            fontSize: 11, fontWeight: 700, padding: "3px 9px",
+            borderRadius: "var(--r-pill)", background: "var(--primary-soft)", color: "var(--primary)",
+          }}>{getTypeLabel(r.tipo)}</span>
+          <span style={{
+            fontSize: 11, fontWeight: 700, padding: "3px 9px",
+            borderRadius: "var(--r-pill)", background: "var(--green-soft)", color: "var(--green)",
+          }}>{r.estado || "sin estado"}</span>
+        </div>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 8 }}>
+        <ReportDetail label="Nombre" value={r.nombre} />
+        <ReportDetail label="Email" value={r.email} />
+        <ReportDetail label="Tipo" value={getTypeLabel(r.tipo)} />
+        <ReportDetail label="Prioridad" value={p?.label || r.prioridad} />
+        <ReportDetail label="Estado" value={r.estado} />
+        <ReportDetail label="Dispositivo" value={r.dispositivo} />
+        <ReportDetail label="Version" value={r.version} />
+        <ReportDetail label="ID" value={r.id} />
+      </div>
+
+      <ReportDetail label="Descripcion" value={r.descripcion} large />
+      <ReportDetail label="Pasos para reproducirlo" value={r.pasos} large />
+
+      {extraFields.length > 0 && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 8 }}>
+          {extraFields.map(([key, value]) => (
+            <ReportDetail key={key} label={key} value={value} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ReportDetail({ label, value, large }) {
+  return (
+    <div style={{
+      background: "var(--surface)",
+      border: "1px solid var(--outline)",
+      borderRadius: "var(--r-md)",
+      padding: "10px 12px",
+      minWidth: 0,
+    }}>
+      <div style={{ fontSize: 11, fontWeight: 900, color: "var(--text-muted)", textTransform: "uppercase" }}>
+        {label}
+      </div>
+      <div style={{
+        marginTop: 4,
+        fontSize: 13,
+        color: "var(--text)",
+        lineHeight: 1.45,
+        whiteSpace: large ? "pre-wrap" : "normal",
+        overflowWrap: "anywhere",
+      }}>
+        {formatValue(value)}
+      </div>
+    </div>
+  );
+}
+
+function BugReportsTable({ reportes }) {
+  const cell = {
+    padding: "10px 12px",
+    borderBottom: "1px solid var(--outline)",
+    verticalAlign: "top",
+    fontSize: 12,
+    lineHeight: 1.45,
+  };
+  const head = {
+    ...cell,
+    color: "var(--text-muted)",
+    fontWeight: 900,
+    textTransform: "uppercase",
+    background: "var(--surface)",
+    position: "sticky",
+    top: 0,
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <div>
+        <h4 style={{ fontSize: 16, fontWeight: 900, margin: 0 }}>Bugs en tabla</h4>
+        <p style={{ color: "var(--text-muted)", fontSize: 12, marginTop: 2 }}>
+          {reportes.length} reportes de tipo bug
+        </p>
+      </div>
+      {reportes.length === 0 ? (
+        <p style={{ color: "var(--text-muted)", textAlign: "center", padding: 32 }}>Sin bugs registrados.</p>
+      ) : (
+        <div style={{
+          overflowX: "auto",
+          border: "1.5px solid var(--outline)",
+          borderRadius: "var(--r-lg)",
+          background: "var(--surface-low)",
+        }}>
+          <table style={{ width: "100%", minWidth: 1100, borderCollapse: "collapse" }}>
+            <thead>
+              <tr>
+                <th style={head}>Fecha</th>
+                <th style={head}>Titulo</th>
+                <th style={head}>Prioridad</th>
+                <th style={head}>Estado</th>
+                <th style={head}>Contacto</th>
+                <th style={head}>Descripcion</th>
+                <th style={head}>Pasos</th>
+                <th style={head}>Dispositivo</th>
+                <th style={head}>Version</th>
+              </tr>
+            </thead>
+            <tbody>
+              {reportes.map((r) => {
+                const p = getPriority(r.prioridad);
+                return (
+                  <tr key={r.id}>
+                    <td style={cell}>{formatDate(r.fecha)}</td>
+                    <td style={{ ...cell, fontWeight: 800 }}>{formatValue(r.titulo)}</td>
+                    <td style={cell}>{p?.label || formatValue(r.prioridad)}</td>
+                    <td style={cell}>{formatValue(r.estado)}</td>
+                    <td style={cell}>{formatValue([r.nombre, r.email].filter(Boolean).join(" / "))}</td>
+                    <td style={{ ...cell, whiteSpace: "pre-wrap", minWidth: 220 }}>{formatValue(r.descripcion)}</td>
+                    <td style={{ ...cell, whiteSpace: "pre-wrap", minWidth: 220 }}>{formatValue(r.pasos)}</td>
+                    <td style={cell}>{formatValue(r.dispositivo)}</td>
+                    <td style={cell}>{formatValue(r.version)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AdminColabCard({ c, onEdit }) {
+  return (
+    <div style={{
+      background: "var(--surface-low)", borderRadius: "var(--r-lg)",
+      padding: 14, border: "1.5px solid var(--outline)",
+      display: "flex", flexDirection: "column", gap: 8,
+    }}>
+      <div>
+        <div style={{ fontWeight: 800, fontSize: 14 }}>{c.nombre}</div>
+        <div style={{ fontSize: 12, color: "var(--primary)", fontWeight: 700, marginTop: 2 }}>{c.rol}</div>
+      </div>
+      {c.descripcion && <p style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.45 }}>{c.descripcion}</p>}
+      <button onClick={onEdit} style={{
+        alignSelf: "flex-start",
+        display: "flex", alignItems: "center", gap: 5,
+        padding: "7px 11px", borderRadius: "var(--r-pill)",
+        background: "var(--surface)", border: "1.5px solid var(--outline)",
+        color: "var(--primary)", fontSize: 12, fontWeight: 800,
+      }}>
+        <span className="material-symbols-outlined" style={{ fontSize: 15 }}>edit</span>
+        Editar
+      </button>
+    </div>
+  );
+}
+
+function ColabFormFields({ form, setForm }) {
+  return (
+    <>
+      <Row2>
+        <Field label="Nombre *">
+          <input value={form.nombre} onChange={e => setForm(f => ({ ...f, nombre: e.target.value }))}
+            placeholder="Nombre completo" />
+        </Field>
+        <Field label="Rol *">
+          <input value={form.rol} onChange={e => setForm(f => ({ ...f, rol: e.target.value }))}
+            placeholder="Dev, Diseno, QA..." />
+        </Field>
+      </Row2>
+      <Field label="Descripcion (opcional)">
+        <textarea value={form.descripcion} onChange={e => setForm(f => ({ ...f, descripcion: e.target.value }))}
+          placeholder="En que contribuyo?" rows={2} />
+      </Field>
+      <Row2>
+        <Field label="Usuario GitHub (opcional)">
+          <input value={form.github} onChange={e => setForm(f => ({ ...f, github: e.target.value }))}
+            placeholder="tuusuario" />
+        </Field>
+        <Field label="URL LinkedIn (opcional)">
+          <input value={form.linkedin} onChange={e => setForm(f => ({ ...f, linkedin: e.target.value }))}
+            placeholder="linkedin.com/in/..." />
+        </Field>
+      </Row2>
+      <Field label="URL de foto/avatar (opcional)">
+        <input value={form.avatar} onChange={e => setForm(f => ({ ...f, avatar: e.target.value }))}
+          placeholder="https://..." />
+      </Field>
+    </>
   );
 }
 
