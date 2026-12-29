@@ -1,4 +1,6 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useId } from "react";
+import glyphs from "./iconGlyphs.json";
+import { emptyReport, emptyContact, buildReportPayload, buildContactPayload } from "./reportPayload";
 import { initializeApp } from "firebase/app";
 import {
   getFirestore, collection, addDoc, getDocs,
@@ -20,22 +22,18 @@ const db  = getFirestore(app);
 
 /* ── Config ───────────────────────────────── */
 const TIPO_OPTIONS = [
-  { value: "bug",         label: "🐛 Bug / Error técnico"         },
-  { value: "ui",          label: "🎨 Problema de interfaz"        },
-  { value: "ruta",        label: "🚌 Ruta incorrecta o faltante"  },
-  { value: "rendimiento", label: "⚡ Rendimiento / Lentitud"      },
-  { value: "mejora",      label: "✨ Sugerencia de mejora"        },
-  { value: "otro",        label: "💬 Otro"                        },
+  { value: "bug", label: "Bug / Error técnico", icon: "bug-outline" },
+  { value: "ui", label: "Problema de interfaz", icon: "color-palette-outline" },
+  { value: "ruta", label: "Ruta incorrecta o faltante", icon: "bus-outline" },
+  { value: "rendimiento", label: "Rendimiento / Lentitud", icon: "speedometer-outline" },
+  { value: "mejora", label: "Sugerencia de mejora", icon: "sparkles-outline" },
+  { value: "otro", label: "Otro", icon: "chatbubble-ellipses-outline" },
 ];
 const PRIORIDAD_OPTIONS = [
-  { value: "baja",  label: "Baja",  color: "#007D55", bg: "#CFFBE4" },
-  { value: "media", label: "Media", color: "#A53C05", bg: "#FFE0D2" },
-  { value: "alta",  label: "Alta",  color: "#BA1A1A", bg: "#FFDAD6" },
+  { value: "baja",  label: "Baja",  color: "var(--green)", bg: "var(--green-soft)" },
+  { value: "media", label: "Media", color: "var(--warning)", bg: "var(--warning-soft)" },
+  { value: "alta",  label: "Alta",  color: "var(--error)", bg: "var(--error-soft)" },
 ];
-const initialForm = {
-  nombre: "", email: "", tipo: "", prioridad: "media",
-  titulo: "", descripcion: "", pasos: "", dispositivo: "", version: "",
-};
 const emptyColabForm = {
   nombre: "", rol: "", descripcion: "", github: "", linkedin: "", avatar: "",
 };
@@ -52,11 +50,11 @@ const REPORT_FIELD_LABELS = {
   prioridad: "Prioridad",
   nombre: "Nombre",
   email: "Email",
-  titulo: "Titulo",
-  descripcion: "Descripcion",
+  titulo: "Título",
+  descripcion: "Descripción",
   pasos: "Pasos",
   dispositivo: "Dispositivo",
-  version: "Version",
+  version: "Versión",
 };
 const KNOWN_REPORT_FIELDS = Object.keys(REPORT_FIELD_LABELS);
 
@@ -88,15 +86,21 @@ const getPriority = (prioridad) =>
 /* ── Main App ─────────────────────────────── */
 export default function App() {
   const [tab,           setTab]           = useState("reportes");
-  const [form,          setForm]          = useState(initialForm);
+  const [form, setForm] = useState(emptyReport);
+  const [contact, setContact] = useState(emptyContact);
+  const [reportStep, setReportStep] = useState("report");
+  const savedReport = useRef(null);
+  const submitting = useRef(false);
+  const stepHeading = useRef(null);
   const [sending,       setSending]       = useState(false);
-  const [success,       setSuccess]       = useState(false);
   const [error,         setError]         = useState("");
   const [reportes,      setReportes]      = useState([]);
   const [colaboradores, setColaboradores] = useState([]);
   const [loadingData,   setLoadingData]   = useState(false);
+  const [dataError, setDataError] = useState("");
   const [showAdmin,     setShowAdmin]     = useState(false);
   const [adminPass,     setAdminPass]     = useState("");
+  const [adminError, setAdminError] = useState("");
   const [adminAuth,     setAdminAuth]     = useState(false);
   const [adminTab,      setAdminTab]      = useState("reportes");
   const [colabForm,     setColabForm]     = useState(emptyColabForm);
@@ -112,38 +116,86 @@ export default function App() {
   const handleChange = (e) =>
     setForm((f) => ({ ...f, [e.target.name]: e.target.value }));
 
+  useEffect(() => {
+    if (tab === "reportes" && reportStep !== "report") {
+      window.scrollTo({ top: 0, behavior: "auto" });
+      stepHeading.current?.focus({ preventScroll: true });
+    }
+  }, [tab, reportStep]);
+
   const handleSubmit = async () => {
-    if (!form.tipo || !form.titulo || !form.descripcion) {
-      setError("Completa los campos obligatorios: tipo, título y descripción.");
+    if (submitting.current || reportStep !== "report") return;
+    if (!form.tipo || !form.descripcion.trim()) {
+      setError("Selecciona el tipo de problema y cuéntanos qué ocurrió.");
       return;
     }
-    setSending(true); setError("");
+    submitting.current = true;
+    setSending(true);
+    setError("");
     try {
-      await addDoc(collection(db, "reportes"), {
-        ...form, fecha: serverTimestamp(), estado: "pendiente",
+      // Await the first Firestore write before requesting any contact data.
+      savedReport.current = await addDoc(collection(db, "reportes"), {
+        ...buildReportPayload(form), fecha: serverTimestamp(),
       });
-      setSuccess(true); setForm(initialForm);
-      setTimeout(() => setSuccess(false), 4000);
-    } catch { setError("Error al enviar. Intenta de nuevo."); }
-    setSending(false);
+      setForm(emptyReport);
+      setReportStep("contact");
+    } catch {
+      setError("No se pudo enviar el reporte. Intenta de nuevo.");
+    } finally {
+      submitting.current = false;
+      setSending(false);
+    }
   };
 
-  const fetchData = async () => {
-    setLoadingData(true);
+  function finishReport() {
+    savedReport.current = null;
+    setContact(emptyContact);
+    setError("");
+    setReportStep("thanks");
+  }
+
+  const handleContactSubmit = async () => {
+    if (submitting.current || reportStep !== "contact" || !savedReport.current) return;
+    const payload = buildContactPayload(contact);
+    if (!payload.nombre && !payload.email) {
+      finishReport();
+      return;
+    }
+    submitting.current = true;
+    setSending(true);
+    setError("");
     try {
-      const rSnap = await getDocs(query(collection(db, "reportes"), orderBy("fecha", "desc")));
-      setReportes(rSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      // Update only the two optional contact fields on the report just created.
+      await updateDoc(savedReport.current, payload);
+      finishReport();
+    } catch {
+      setError("Tu reporte ya está guardado. No pudimos guardar tus datos de contacto. Puedes reintentar u omitir este paso.");
+    } finally {
+      submitting.current = false;
+      setSending(false);
+    }
+  };
+
+  const fetchData = async (includeReports = true) => {
+    setLoadingData(true);
+    setDataError("");
+    try {
+      if (includeReports) {
+        const rSnap = await getDocs(query(collection(db, "reportes"), orderBy("fecha", "desc")));
+        setReportes(rSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      }
       const cSnap = await getDocs(collection(db, "colaboradores"));
       setColaboradores(cSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
     } catch (err) {
-      console.error("Error loading admin data", err);
+      console.error("Error loading feedback data", err);
+      setDataError("No se pudo cargar la información. Intenta de nuevo.");
     }
     setLoadingData(false);
   };
 
   useEffect(() => {
     if (tab !== "colaboradores") return;
-    const timer = setTimeout(fetchData, 0);
+    const timer = setTimeout(() => fetchData(false), 0);
     return () => clearTimeout(timer);
   }, [tab]);
 
@@ -202,878 +254,414 @@ export default function App() {
 
   const handleAdminAuth = () => {
     if (adminPass === "rutampico2024") { setAdminAuth(true); fetchData(); }
-    else alert("Contraseña incorrecta");
+    else setAdminError("Contraseña incorrecta.");
   };
 
-  /* ── Render ─────────────────────────────── */
+
+  function closeAdmin() {
+    setShowAdmin(false);
+    setAdminAuth(false);
+    setAdminPass("");
+    setAdminError("");
+    cancelEditColab();
+  }
+
+  const navigation = [
+    { key: "reportes", icon: "bug-outline", label: "Reportar problema" },
+    { key: "colaboradores", icon: "people-outline", label: "Colaboradores" },
+  ];
+  const title = tab === "colaboradores" ? "Colaboradores"
+    : reportStep === "report" ? "Reportar un problema" : "Reporte enviado";
+  const description = tab === "colaboradores"
+    ? "Conoce a las personas que hacen posible RuTAMPICO."
+    : reportStep === "report" ? "Cuéntanos qué ocurrió para ayudarnos a mejorar RuTAMPICO."
+    : "Tu reporte ya está guardado.";
+
   return (
-    <div style={{ minHeight: "100dvh", background: "var(--bg)", display: "flex", flexDirection: "column" }}>
+    <div className="feedback-app">
+      <aside className="sidebar" aria-label="Navegación de Feedback">
+        <Brand />
+        <p className="sidebar-caption">Feedback</p>
+        <Navigation items={navigation} tab={tab} onSelect={setTab} />
+        <button className="nav-item admin-nav" type="button" onClick={() => setShowAdmin(true)}>
+          <Icon name="shield-checkmark-outline" />
+          <span>Administración</span>
+        </button>
+      </aside>
 
-      {/* ══ HEADER ══════════════════════════ */}
-      <header style={{
-        position: "sticky", top: 0, zIndex: 40,
-        background: "rgba(248,249,252,0.88)",
-        backdropFilter: "blur(16px)",
-        WebkitBackdropFilter: "blur(16px)",
-        borderBottom: "1px solid var(--outline)",
-        padding: "0 20px",
-      }}>
-        <div style={{ maxWidth: 680, margin: "0 auto", height: 64, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          {/* Brand */}
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", justifyContent: "center", gap: 2, minWidth: 0 }}>
-            <div style={{ width: 150, height: 24, overflow: "hidden", display: "flex", alignItems: "center" }}>
-              <img
-                src="/rutampicoOficial.svg"
-                alt="RuTampico"
-                style={{ width: 178, maxWidth: "none", display: "block", transform: "translateX(-11px)" }}
-              />
+      <div className="workspace">
+        <header className="top-sheet">
+          <div className="top-sheet-inner">
+            <div className="top-sheet-brand">
+              <Brand />
+              <button className="icon-button header-admin" aria-label="Administración" type="button" onClick={() => setShowAdmin(true)}>
+                <Icon name="shield-checkmark-outline" />
+              </button>
             </div>
-            <div style={{ marginLeft: 5, fontSize: 15, fontWeight: 700, color: "var(--text)", lineHeight: 1.2 }}>Feedback</div>
+            <h1>{title}</h1>
+            <p>{description}</p>
           </div>
-          {/* Admin btn */}
-          <button onClick={() => setShowAdmin(true)} style={{
-            display: "flex", alignItems: "center", gap: 6,
-            padding: "8px 14px", borderRadius: "var(--r-pill)",
-            background: "var(--surface-low)", border: "1.5px solid var(--outline)",
-            color: "var(--text-muted)", fontSize: 13, fontWeight: 700,
-            transition: "background 0.15s",
-          }}>
-            <span className="material-symbols-outlined" style={{ fontSize: 18 }}>admin_panel_settings</span>
-            Admin
-          </button>
-        </div>
+        </header>
 
-        {/* Tabs */}
-        <div style={{ maxWidth: 680, margin: "0 auto", display: "flex", gap: 4, paddingBottom: 0 }}>
-          {[
-            { key: "reportes",      icon: "bug_report",  label: "Reportar problema" },
-            { key: "colaboradores", icon: "group",       label: "Colaboradores"     },
-          ].map((t) => (
-            <button key={t.key} onClick={() => setTab(t.key)} style={{
-              display: "flex", alignItems: "center", gap: 6,
-              padding: "10px 16px",
-              background: "none", border: "none",
-              borderBottom: tab === t.key ? "2.5px solid var(--primary)" : "2.5px solid transparent",
-              color: tab === t.key ? "var(--primary)" : "var(--text-muted)",
-              fontSize: 14, fontWeight: tab === t.key ? 800 : 600,
-              cursor: "pointer", transition: "color 0.15s",
-              whiteSpace: "nowrap",
-            }}>
-              <span className="material-symbols-outlined" style={{
-                fontSize: 18,
-                fontVariationSettings: tab === t.key ? "'FILL' 1" : "'FILL' 0",
-              }}>{t.icon}</span>
-              {t.label}
-            </button>
-          ))}
-        </div>
-      </header>
-
-      {/* ══ MAIN ════════════════════════════ */}
-      <main style={{ flex: 1, maxWidth: 680, margin: "0 auto", width: "100%", padding: "24px 20px 48px" }}>
-
-        {/* ── REPORTAR TAB ─────────────────── */}
-        {tab === "reportes" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-
-            {/* Hero card */}
-            <div style={{
-              background: "var(--primary)",
-              borderRadius: "var(--r-2xl)",
-              padding: "28px 24px",
-              color: "#fff",
-              display: "flex", alignItems: "center", gap: 16,
-            }}>
-              <div style={{
-                width: 52, height: 52, borderRadius: "var(--r-lg)",
-                background: "rgba(255,255,255,0.15)",
-                display: "flex", alignItems: "center", justifyContent: "center",
-                flexShrink: 0,
-              }}>
-                <span className="material-symbols-outlined" style={{ fontSize: 28, color: "#fff", fontVariationSettings: "'FILL' 1" }}>bug_report</span>
-              </div>
-              <div>
-                <div style={{ fontSize: 18, fontWeight: 900, lineHeight: 1.2 }}>Reporta un problema</div>
-                <div style={{ fontSize: 13, opacity: 0.82, marginTop: 4, lineHeight: 1.5 }}>
-                  Todos los reportes son leídos por el equipo de RuTampico.
-                </div>
-              </div>
-            </div>
-
-            {/* Alerts */}
-            {success && (
-              <Alert color="var(--green)" bg="var(--green-soft)" icon="check_circle">
-                ¡Reporte enviado! Gracias por ayudarnos a mejorar.
-              </Alert>
-            )}
-            {error && (
-              <Alert color="var(--error)" bg="var(--error-soft)" icon="error">
-                {error}
-              </Alert>
-            )}
-
-            {/* Form card */}
-            <Card>
-              {/* Nombre / Email */}
-              <Row2>
-                <Field label="Nombre (opcional)">
-                  <input name="nombre" value={form.nombre} onChange={handleChange} placeholder="Tu nombre" />
-                </Field>
-                <Field label="Email (opcional)">
-                  <input name="email" value={form.email} onChange={handleChange} placeholder="tu@email.com" type="email" />
-                </Field>
-              </Row2>
-
-              {/* Tipo */}
-              <Field label="Tipo de reporte *">
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                  {TIPO_OPTIONS.map((o) => (
-                    <TipoBtn key={o.value} o={o} selected={form.tipo === o.value}
-                      onClick={() => setForm((f) => ({ ...f, tipo: o.value }))} />
-                  ))}
-                </div>
-              </Field>
-
-              {/* Prioridad */}
-              <Field label="Prioridad">
-                <div style={{ display: "flex", gap: 8 }}>
-                  {PRIORIDAD_OPTIONS.map((o) => (
-                    <button key={o.value} onClick={() => setForm((f) => ({ ...f, prioridad: o.value }))} style={{
-                      flex: 1, padding: "10px 0",
-                      borderRadius: "var(--r-md)", border: "2px solid",
-                      borderColor: form.prioridad === o.value ? o.color : "var(--outline)",
-                      background: form.prioridad === o.value ? o.bg : "var(--surface-low)",
-                      color: form.prioridad === o.value ? o.color : "var(--text-muted)",
-                      fontSize: 14, fontWeight: 800, transition: "all 0.15s",
-                    }}>{o.label}</button>
-                  ))}
-                </div>
-              </Field>
-
-              {/* Título */}
-              <Field label="Título del problema *">
-                <input name="titulo" value={form.titulo} onChange={handleChange}
-                  placeholder="Describe brevemente el problema" />
-              </Field>
-
-              {/* Descripción */}
-              <Field label="Descripción detallada *">
-                <textarea name="descripcion" value={form.descripcion} onChange={handleChange}
-                  placeholder="¿Qué pasó? ¿Qué esperabas que pasara?" rows={4} />
-              </Field>
-
-              {/* Pasos */}
-              <Field label="Pasos para reproducirlo (opcional)">
-                <textarea name="pasos" value={form.pasos} onChange={handleChange}
-                  placeholder={"1. Abrí la app\n2. Seleccioné la ruta...\n3. El error apareció cuando..."} rows={3} />
-              </Field>
-
-              {/* Dispositivo / Versión */}
-              <Row2>
-                <Field label="Dispositivo (opcional)">
-                  <input name="dispositivo" value={form.dispositivo} onChange={handleChange} placeholder="iPhone 13, Samsung S21..." />
-                </Field>
-                <Field label="Versión de la app (opcional)">
-                  <input name="version" value={form.version} onChange={handleChange} placeholder="1.0.0" />
-                </Field>
-              </Row2>
-
-              <PrimaryBtn onClick={handleSubmit} disabled={sending} icon="send">
-                {sending ? "Enviando..." : "Enviar reporte"}
-              </PrimaryBtn>
-            </Card>
-
-            {/* Info chips */}
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-              {[
-                ["🐛","Bugs técnicos"],
-                ["🗺","Rutas faltantes"],
-                ["🎨","Problemas de UI"],
-                ["✨","Sugerencias"],
-                ["⚡","Rendimiento"],
-              ].map(([icon, label]) => (
-                <div key={label} style={{
-                  display: "flex", alignItems: "center", gap: 6,
-                  padding: "8px 14px", borderRadius: "var(--r-pill)",
-                  background: "var(--surface)", border: "1.5px solid var(--outline)",
-                  fontSize: 13, fontWeight: 600, color: "var(--text-muted)",
-                }}>
-                  {icon} {label}
-                </div>
-              ))}
-            </div>
+        <main className={`workspace-content ${tab === "reportes" ? "report-workspace" : ""}`}>
+          <div className="desktop-heading">
+            <h1>{title}</h1>
+            <p>{description}</p>
           </div>
-        )}
 
-        {/* ── COLABORADORES TAB ──────────────── */}
-        {tab === "colaboradores" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
-            <div>
-              <h2 style={{ fontSize: 24, fontWeight: 900, color: "var(--text)" }}>Las personas detrás de RuTampico</h2>
-              <p style={{ color: "var(--text-muted)", marginTop: 4, fontSize: 15 }}>
-                Gracias a todos los que hicieron posible este proyecto.
-              </p>
-            </div>
-
-            {loadingData ? (
-              <div style={{ textAlign: "center", padding: 48, color: "var(--primary)" }}>
-                <span className="material-symbols-outlined" style={{ fontSize: 32, animation: "spin 1s linear infinite" }}>autorenew</span>
-                <p style={{ marginTop: 8, fontWeight: 600 }}>Cargando...</p>
-              </div>
-            ) : (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 16 }}>
-                {colaboradores.length === 0 && (
-                  <div style={{
-                    gridColumn: "1/-1", textAlign: "center", padding: 56,
-                    background: "var(--surface)", borderRadius: "var(--r-xl)",
-                    border: "1.5px dashed var(--outline)",
-                    color: "var(--text-muted)",
-                  }}>
-                    <div style={{ fontSize: 44, marginBottom: 12 }}>👥</div>
-                    <p style={{ fontWeight: 600 }}>Aún no hay colaboradores.</p>
-                    <p style={{ fontSize: 14, marginTop: 4 }}>¡Sé el primero en agregarte!</p>
+          {tab === "reportes" && reportStep === "report" && (
+            <div className="report-flow">
+              <form className="panel report-form" noValidate onSubmit={(e) => { e.preventDefault(); handleSubmit(); }}>
+                <section className="form-section" aria-labelledby="report-details-heading">
+                  <div className="section-heading">
+                    <h2 id="report-details-heading">¿Qué problema encontraste?</h2>
+                    <p>Selecciona la opción que mejor lo describe.</p>
                   </div>
-                )}
-                {colaboradores.map((c) => (
-                  <ColabCard key={c.id} c={c} getInitials={getInitials} />
-                ))}
-              </div>
-            )}
-
-            {/* Info: only admins can add collaborators */}
-            <div style={{
-              display: "flex", alignItems: "center", gap: 10,
-              padding: "14px 16px", borderRadius: "var(--r-lg)",
-              background: "var(--primary-soft)", border: "1.5px solid rgba(16,74,240,0.2)",
-            }}>
-              <span className="material-symbols-outlined"
-                style={{ fontSize: 20, color: "var(--primary)", flexShrink: 0, fontVariationSettings: "'FILL' 1" }}>
-                admin_panel_settings
-              </span>
-              <span style={{ fontSize: 14, fontWeight: 600, color: "var(--primary)", lineHeight: 1.5 }}>
-                Solo los administradores pueden agregar colaboradores. Accede al panel de administración para hacerlo.
-              </span>
-            </div>
-          </div>
-        )}
-      </main>
-
-      {/* ══ FOOTER ══════════════════════════ */}
-      <footer style={{
-        textAlign: "center", padding: "20px 20px 32px",
-        borderTop: "1px solid var(--outline)",
-        color: "var(--text-muted)", fontSize: 13, fontWeight: 500,
-      }}>
-        Hecho con ❤️ para Tampico · RuTampico © 2026
-      </footer>
-
-      {/* ══ ADMIN MODAL ═════════════════════ */}
-      {showAdmin && (
-        <div
-          onClick={(e) => e.target === e.currentTarget && (setShowAdmin(false), setAdminAuth(false), setAdminPass(""), cancelEditColab())}
-          style={{
-            position: "fixed", inset: 0,
-            background: "rgba(11,27,64,0.5)", backdropFilter: "blur(6px)",
-            display: "flex", alignItems: "flex-end", justifyContent: "center",
-            zIndex: 100, padding: "0 0 0",
-          }}
-        >
-          <div style={{
-            background: "var(--surface)", borderRadius: "var(--r-2xl) var(--r-2xl) 0 0",
-            width: "100%", maxWidth: 680, maxHeight: "90dvh",
-            overflowY: "auto", padding: "8px 20px 40px",
-          }}>
-            {/* Handle bar */}
-            <div style={{ width: 40, height: 4, borderRadius: 2, background: "var(--outline)", margin: "12px auto 20px" }} />
-
-            {!adminAuth ? (
-              <div style={{ textAlign: "center", padding: "16px 0 24px" }}>
-                <div style={{
-                  width: 64, height: 64, borderRadius: "var(--r-xl)",
-                  background: "var(--primary-soft)", margin: "0 auto 16px",
-                  display: "flex", alignItems: "center", justifyContent: "center",
-                }}>
-                  <span className="material-symbols-outlined" style={{ color: "var(--primary)", fontSize: 28 }}>lock</span>
-                </div>
-                <h3 style={{ fontSize: 20, fontWeight: 900, marginBottom: 6 }}>Panel de administración</h3>
-                <p style={{ color: "var(--text-muted)", fontSize: 14, marginBottom: 24 }}>
-                  Ingresa la contraseña para continuar.
-                </p>
-                <input type="password" value={adminPass} onChange={e => setAdminPass(e.target.value)}
-                  placeholder="Contraseña" onKeyDown={e => e.key === "Enter" && handleAdminAuth()}
-                  style={{ maxWidth: 300, margin: "0 auto 16px", display: "block" }} />
-                <PrimaryBtn onClick={handleAdminAuth} icon="login">Entrar</PrimaryBtn>
-              </div>
-            ) : (
-              <>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
-                  <h3 style={{ fontSize: 20, fontWeight: 900 }}>Panel Admin</h3>
-                  <button onClick={() => { setShowAdmin(false); setAdminAuth(false); setAdminPass(""); cancelEditColab(); }} style={{
-                    display: "flex", alignItems: "center", gap: 4,
-                    padding: "8px 14px", borderRadius: "var(--r-pill)",
-                    background: "var(--surface-low)", border: "1.5px solid var(--outline)",
-                    color: "var(--text-muted)", fontSize: 14, fontWeight: 700,
-                  }}>
-                    <span className="material-symbols-outlined" style={{ fontSize: 18 }}>close</span>
-                    Cerrar
-                  </button>
-                </div>
-
-                {/* Admin tabs */}
-                <div style={{ display: "flex", gap: 8, marginBottom: 20, flexWrap: "wrap" }}>
-                  {ADMIN_TABS.map(t => (
-                    <button key={t.key} onClick={() => setAdminTab(t.key)} style={{
-                      padding: "9px 18px", borderRadius: "var(--r-pill)",
-                      border: "2px solid",
-                      borderColor: adminTab === t.key ? "var(--primary)" : "var(--outline)",
-                      background: adminTab === t.key ? "var(--primary-soft)" : "var(--surface-low)",
-                      color: adminTab === t.key ? "var(--primary)" : "var(--text-muted)",
-                      fontSize: 14, fontWeight: 800, transition: "all 0.15s",
-                    }}>{t.label}</button>
-                  ))}
-                </div>
-
-                {loadingData && <p style={{ color: "var(--text-muted)", textAlign: "center", padding: 24 }}>Cargando...</p>}
-
-                {adminTab === "reportes" && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                    <div style={{
-                      display: "flex", justifyContent: "space-between", alignItems: "center",
-                      gap: 12, flexWrap: "wrap", marginBottom: 4,
-                    }}>
-                      <div>
-                        <h4 style={{ fontSize: 16, fontWeight: 900, margin: 0 }}>Reportes completos</h4>
-                        <p style={{ color: "var(--text-muted)", fontSize: 12, marginTop: 2 }}>
-                          {reportes.length} reportes registrados
-                        </p>
-                      </div>
-                      <button onClick={() => setAdminTab("bugs")} style={{
-                        display: "flex", alignItems: "center", gap: 6,
-                        padding: "9px 14px", borderRadius: "var(--r-pill)",
-                        background: "var(--primary)", color: "#fff", border: "none",
-                        fontSize: 13, fontWeight: 800,
-                      }}>
-                        <span className="material-symbols-outlined" style={{ fontSize: 18 }}>table_view</span>
-                        Bugs ({bugReportes.length})
-                      </button>
-                    </div>
-                    {reportes.length === 0 && !loadingData && (
-                      <p style={{ color: "var(--text-muted)", textAlign: "center", padding: 32 }}>Sin reportes aún.</p>
-                    )}
-                    {reportes.length < 0 && reportes.map(r => {
-                      const p = PRIORIDAD_OPTIONS.find(o => o.value === r.prioridad);
-                      return (
-                        <div key={r.id} style={{
-                          background: "var(--surface-low)", borderRadius: "var(--r-lg)",
-                          padding: "16px", border: "1.5px solid var(--outline)",
-                        }}>
-                          <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
-                            <span style={{ fontWeight: 800, fontSize: 15 }}>{r.titulo}</span>
-                            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                              {p && (
-                                <span style={{
-                                  fontSize: 11, fontWeight: 800, padding: "3px 9px",
-                                  borderRadius: "var(--r-pill)", background: p.bg, color: p.color,
-                                }}>{p.label.toUpperCase()}</span>
-                              )}
-                              <span style={{
-                                fontSize: 11, fontWeight: 700, padding: "3px 9px",
-                                borderRadius: "var(--r-pill)", background: "var(--primary-soft)", color: "var(--primary)",
-                              }}>{r.tipo}</span>
-                              <span style={{
-                                fontSize: 11, fontWeight: 700, padding: "3px 9px",
-                                borderRadius: "var(--r-pill)", background: "var(--green-soft)", color: "var(--green)",
-                              }}>{r.estado}</span>
-                            </div>
-                          </div>
-                          <p style={{ color: "var(--text-muted)", fontSize: 13, marginBottom: 6, lineHeight: 1.5 }}>{r.descripcion}</p>
-                          <div style={{ fontSize: 12, color: "var(--outline-strong)" }}>
-                            {r.nombre && `👤 ${r.nombre}`}{r.email && ` · ${r.email}`}{r.dispositivo && ` · 📱 ${r.dispositivo}`}
-                          </div>
-                        </div>
-                      );
-                    })}
-                    {reportes.map(r => <ReportCardFull key={r.id} r={r} />)}
-                  </div>
-                )}
-                {adminTab === "bugs" && (
-                  <BugReportsTable reportes={bugReportes} />
-                )}
-                {adminTab === "colaboradores" && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-                    {/* Existing collaborators list */}
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                      {colaboradores.length === 0 && !loadingData && (
-                        <p style={{ gridColumn: "1/-1", color: "var(--text-muted)", padding: 24 }}>Sin colaboradores aún.</p>
-                      )}
-                      {colaboradores.map(c => (
-                        <AdminColabCard key={c.id} c={c} onEdit={() => startEditColab(c)} />
+                  <fieldset className="choice-field">
+                    <legend className="sr-only">Tipo de reporte (obligatorio)</legend>
+                    <div className="type-grid">
+                      {TIPO_OPTIONS.map(o => (
+                        <button type="button" key={o.value}
+                          className="type-option" aria-pressed={form.tipo === o.value}
+                          onClick={() => setForm(f => ({ ...f, tipo: o.value }))}>
+                          <Icon name={o.icon} />
+                          <span>{o.label}</span>
+                          {form.tipo === o.value && <Icon name="checkmark" className="choice-check" />}
+                        </button>
                       ))}
                     </div>
-
-                    {colabEditSuccess && (
-                      <Alert color="var(--green)" bg="var(--green-soft)" icon="check_circle">
-                        Colaborador actualizado.
-                      </Alert>
-                    )}
-
-                    {editingColabId && (
-                      <div style={{
-                        background: "var(--surface-low)", borderRadius: "var(--r-xl)",
-                        padding: 20, border: "1.5px solid var(--outline)",
-                        display: "flex", flexDirection: "column", gap: 14,
-                      }}>
-                        <h4 style={{ fontSize: 16, fontWeight: 900, color: "var(--text)", margin: 0 }}>
-                          Editar colaborador
-                        </h4>
-                        <ColabFormFields form={editingColabForm} setForm={setEditingColabForm} />
-                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                          <SecondaryBtn onClick={cancelEditColab} icon="close">Cancelar</SecondaryBtn>
-                          <PrimaryBtn onClick={handleColabUpdate} disabled={colabEditSending} icon="save">
-                            {colabEditSending ? "Guardando..." : "Guardar cambios"}
-                          </PrimaryBtn>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Add collaborator form (admin only) */}
-                    <div style={{
-                      background: "var(--surface-low)", borderRadius: "var(--r-xl)",
-                      padding: 20, border: "1.5px solid var(--outline)",
-                      display: "flex", flexDirection: "column", gap: 14,
-                    }}>
-                      <h4 style={{ fontSize: 16, fontWeight: 900, color: "var(--text)", margin: 0 }}>
-                        Agregar colaborador
-                      </h4>
-
-                      {colabSuccess && (
-                        <Alert color="var(--green)" bg="var(--green-soft)" icon="check_circle">
-                          ¡Colaborador agregado exitosamente!
-                        </Alert>
-                      )}
-
-                      <Row2>
-                        <Field label="Nombre *">
-                          <input value={colabForm.nombre} onChange={e => setColabForm(f => ({ ...f, nombre: e.target.value }))}
-                            placeholder="Nombre completo" />
-                        </Field>
-                        <Field label="Rol *">
-                          <input value={colabForm.rol} onChange={e => setColabForm(f => ({ ...f, rol: e.target.value }))}
-                            placeholder="Dev, Diseño, QA..." />
-                        </Field>
-                      </Row2>
-                      <Field label="Descripción (opcional)">
-                        <textarea value={colabForm.descripcion} onChange={e => setColabForm(f => ({ ...f, descripcion: e.target.value }))}
-                          placeholder="¿En qué contribuyó?" rows={2} />
+                  </fieldset>
+                  <Field label="¿Qué ocurrió? *">
+                    <textarea name="descripcion" aria-required="true" value={form.descripcion} onChange={handleChange}
+                      placeholder="Describe qué pasó y qué esperabas que ocurriera." rows={3} />
+                  </Field>
+                  <details className="optional-details">
+                    <summary><span>Añadir detalles técnicos <small>(opcional)</small></span><Icon name="chevron-back" className="details-chevron" /></summary>
+                    <div className="optional-fields">
+                      <Field label="¿Cómo podemos reproducirlo? (opcional)">
+                        <textarea name="pasos" value={form.pasos} onChange={handleChange}
+                          placeholder={"1. Abrí la app\n2. Seleccioné la ruta...\n3. El error apareció cuando..."} rows={3} />
                       </Field>
                       <Row2>
-                        <Field label="Usuario GitHub (opcional)">
-                          <input value={colabForm.github} onChange={e => setColabForm(f => ({ ...f, github: e.target.value }))}
-                            placeholder="tuusuario" />
+                        <Field label="Dispositivo (opcional)">
+                          <input name="dispositivo" value={form.dispositivo} onChange={handleChange} placeholder="iPhone 13, Samsung S21..." />
                         </Field>
-                        <Field label="URL LinkedIn (opcional)">
-                          <input value={colabForm.linkedin} onChange={e => setColabForm(f => ({ ...f, linkedin: e.target.value }))}
-                            placeholder="linkedin.com/in/..." />
+                        <Field label="Versión de la app (opcional)">
+                          <input name="version" value={form.version} onChange={handleChange} placeholder="1.0.0" />
                         </Field>
                       </Row2>
-                      <Field label="URL de foto/avatar (opcional)">
-                        <input value={colabForm.avatar} onChange={e => setColabForm(f => ({ ...f, avatar: e.target.value }))}
-                          placeholder="https://..." />
-                      </Field>
-                      <PrimaryBtn onClick={handleColabSubmit} disabled={colabSending} icon="person_add">
-                        {colabSending ? "Guardando..." : "Agregar colaborador"}
-                      </PrimaryBtn>
                     </div>
+                  </details>
+                </section>
+                {error && <Alert tone="error" icon="alert-circle-outline">{error}</Alert>}
+                <div className="form-actions">
+                  <p className="muted"><Icon name="information-circle-outline" /> No se requieren datos personales.</p>
+                  <PrimaryBtn type="submit" disabled={sending} icon="send">{sending ? "Enviando..." : "Enviar reporte"}</PrimaryBtn>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {tab === "reportes" && reportStep === "contact" && (
+            <section className="panel feedback-step">
+              <div className="feedback-step-heading">
+                <div className="feedback-step-icon"><Icon name="checkmark-circle-outline" /></div>
+                <h2 ref={stepHeading} tabIndex={-1}>¿Podemos contactarte?</h2>
+                <p>Si necesitamos aclarar algún detalle, nos ayudaría contar con tus datos. Es completamente opcional.</p>
+              </div>
+              <form className="contact-form" onSubmit={e => { e.preventDefault(); handleContactSubmit(); }}>
+                <Field label="Nombre (opcional)">
+                  <input name="nombre" value={contact.nombre} onChange={e => setContact(c => ({ ...c, nombre: e.target.value }))}
+                    placeholder="Tu nombre" autoComplete="name" />
+                </Field>
+                <Field label="Correo electrónico (opcional)">
+                  <input name="email" value={contact.email} onChange={e => setContact(c => ({ ...c, email: e.target.value }))}
+                    placeholder="tu@email.com" type="email" autoComplete="email" />
+                </Field>
+                {error && <Alert tone="error" icon="alert-circle-outline">{error}</Alert>}
+                <div className="contact-actions">
+                  <SecondaryBtn disabled={sending} onClick={finishReport}>Omitir</SecondaryBtn>
+                  <PrimaryBtn type="submit" disabled={sending}>{sending ? "Guardando..." : "Guardar datos"}</PrimaryBtn>
+                </div>
+              </form>
+            </section>
+          )}
+
+          {tab === "reportes" && reportStep === "thanks" && (
+            <section className="panel feedback-step feedback-thanks">
+              <div className="feedback-step-icon"><Icon name="checkmark-circle-outline" /></div>
+              <h2 ref={stepHeading} tabIndex={-1}>¡Gracias por tus comentarios!</h2>
+              <p>Con ellos podemos mejorar RuTAMPICO.</p>
+              <SecondaryBtn onClick={() => { setError(""); setReportStep("report"); window.scrollTo({ top: 0, behavior: "auto" }); }}>Enviar otro reporte</SecondaryBtn>
+            </section>
+          )}
+
+          {tab === "colaboradores" && (
+            <>
+              {loadingData ? <Loading /> : dataError ? (
+                <div className="panel empty">
+                  <Icon name="alert-circle-outline" />
+                  <p>{dataError}</p>
+                  <SecondaryBtn icon="refresh" onClick={() => fetchData(false)}>Reintentar</SecondaryBtn>
+                </div>
+              ) : colaboradores.length === 0 ? (
+                <Empty icon="people-outline" title="Aún no hay colaboradores." description="Aquí aparecerán las personas que contribuyen al proyecto." />
+              ) : (
+                <div className="collaborator-grid">
+                  {colaboradores.map(c => <ColabCard key={c.id} c={c} />)}
+                </div>
+              )}
+              <p className="collaborator-note muted">
+                <Icon name="information-circle-outline" />
+                Solo el equipo de administración puede agregar o actualizar colaboradores.
+              </p>
+            </>
+          )}
+
+          <footer>Hecho para Tampico, Cd. Madero y Altamira · RuTAMPICO © {new Date().getFullYear()}</footer>
+        </main>
+      </div>
+      <div className="mobile-navigation">
+        <Navigation items={navigation} tab={tab} onSelect={setTab} />
+      </div>
+
+      {showAdmin && (
+        <AdminDialog authenticated={adminAuth} onClose={closeAdmin}>
+          {!adminAuth ? (
+            <form className="login-form" onSubmit={e => { e.preventDefault(); handleAdminAuth(); }}>
+              <div className="login-icon"><Icon name="lock-closed-outline" /></div>
+              <p>Ingresa la contraseña para continuar.</p>
+              <Field label="Contraseña">
+                <input type="password" value={adminPass} onChange={e => { setAdminPass(e.target.value); setAdminError(""); }}
+                  placeholder="Contraseña" autoComplete="current-password" autoFocus />
+              </Field>
+              {adminError && <Alert tone="error" icon="alert-circle-outline">{adminError}</Alert>}
+              <PrimaryBtn type="submit" icon="log-in-outline">Entrar</PrimaryBtn>
+            </form>
+          ) : (
+            <>
+              <nav className="admin-tabs" aria-label="Secciones de administración">
+                {ADMIN_TABS.map(t => <button type="button" key={t.key} aria-pressed={adminTab === t.key}
+                  className="admin-tab" onClick={() => setAdminTab(t.key)}>{t.label}</button>)}
+              </nav>
+              {loadingData && <Loading />}
+              {dataError && <Alert tone="error" icon="alert-circle-outline">{dataError} <button type="button" className="text-button" onClick={() => fetchData()}>Reintentar</button></Alert>}
+              {adminTab === "reportes" && (
+                <section className="admin-section">
+                  <div className="admin-section-heading">
+                    <div className="section-heading">
+                      <h2>Reportes completos</h2>
+                      <p>{reportes.length} reportes registrados</p>
+                    </div>
+                    <SecondaryBtn icon="grid-outline" onClick={() => setAdminTab("bugs")}>Bugs ({bugReportes.length})</SecondaryBtn>
                   </div>
-                )}
-              </>
-            )}
-          </div>
-        </div>
+                  {!reportes.length && !loadingData && <Empty icon="document-text-outline" title="Sin reportes aún." />}
+                  <div className="report-list">{reportes.map(r => <ReportCardFull key={r.id} r={r} />)}</div>
+                </section>
+              )}
+              {adminTab === "bugs" && <BugReportsTable reportes={bugReportes} />}
+              {adminTab === "colaboradores" && (
+                <section className="admin-section">
+                  <div className="section-heading"><h2>Colaboradores</h2><p>{colaboradores.length} colaboradores registrados</p></div>
+                  <div className="admin-colab-grid">
+                    {colaboradores.map(c => <AdminColabCard key={c.id} c={c} onEdit={() => startEditColab(c)} />)}
+                  </div>
+                  {!colaboradores.length && !loadingData && <Empty icon="people-outline" title="Sin colaboradores aún." />}
+                  {colabEditSuccess && <Alert tone="success" icon="checkmark-circle-outline">Colaborador actualizado.</Alert>}
+                  {editingColabId && (
+                    <section className="panel admin-form">
+                      <h3>Editar colaborador</h3>
+                      <ColabFormFields form={editingColabForm} setForm={setEditingColabForm} />
+                      <div className="button-row">
+                        <SecondaryBtn onClick={cancelEditColab} icon="close">Cancelar</SecondaryBtn>
+                        <PrimaryBtn onClick={handleColabUpdate} disabled={colabEditSending} icon="save-outline">{colabEditSending ? "Guardando..." : "Guardar cambios"}</PrimaryBtn>
+                      </div>
+                    </section>
+                  )}
+                  <section className="panel admin-form">
+                    <h3>Agregar colaborador</h3>
+                    {colabSuccess && <Alert tone="success" icon="checkmark-circle-outline">¡Colaborador agregado exitosamente!</Alert>}
+                    <ColabFormFields form={colabForm} setForm={setColabForm} />
+                    <PrimaryBtn onClick={handleColabSubmit} disabled={colabSending} icon="person-add-outline">{colabSending ? "Guardando..." : "Agregar colaborador"}</PrimaryBtn>
+                  </section>
+                </section>
+              )}
+            </>
+          )}
+        </AdminDialog>
       )}
     </div>
   );
 }
 
-/* ── Sub-components ───────────────────────── */
+function Icon({ name, className = "" }) {
+  return <span className={`icon ${className}`} aria-hidden="true">{String.fromCodePoint(glyphs[name])}</span>;
+}
 
-function Card({ children }) {
+function Brand() {
+  return <img className="brand-logo" src="/rutampicoWhite.png" alt="RuTAMPICO" />;
+}
+
+function Navigation({ items, tab, onSelect }) {
   return (
-    <div style={{
-      background: "var(--surface)", borderRadius: "var(--r-2xl)",
-      padding: "24px", border: "1.5px solid var(--outline)",
-      display: "flex", flexDirection: "column", gap: 16,
-      boxShadow: "0 4px 24px var(--shadow)",
-    }}>
-      {children}
-    </div>
+    <nav className="navigation" aria-label="Secciones de Feedback">
+      {items.map(item => (
+        <button className="nav-item" type="button" key={item.key} aria-current={tab === item.key ? "page" : undefined}
+          onClick={() => onSelect(item.key)}>
+          <Icon name={item.icon} />
+          <span>{item.label}</span>
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+function AdminDialog({ authenticated, onClose, children }) {
+  const ref = useRef(null);
+  const titleId = useId();
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog.showModal();
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      dialog.close();
+      document.body.style.overflow = previous;
+    };
+  }, []);
+  return (
+    <dialog ref={ref} className={`admin-dialog ${authenticated ? "admin-dialog-workspace" : ""}`} aria-labelledby={titleId}
+      onCancel={e => { e.preventDefault(); onClose(); }} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="dialog-shell">
+        <div className="dialog-handle" aria-hidden="true" />
+        <header className="dialog-header">
+          <h2 id={titleId}>{authenticated ? "Administración" : "Panel de administración"}</h2>
+          <button type="button" className="icon-button dialog-close" onClick={onClose} aria-label="Cerrar"><Icon name="close" /></button>
+        </header>
+        <div className="dialog-body">{children}</div>
+      </div>
+    </dialog>
   );
 }
 
 function Field({ label, children }) {
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-      <label style={{ fontSize: 13, fontWeight: 800, color: "var(--text)", letterSpacing: "0.01em" }}>
-        {label}
-      </label>
-      {children}
-    </div>
-  );
+  return <label className="field"><span>{label}</span>{children}</label>;
+}
+function Row2({ children }) { return <div className="row-2">{children}</div>; }
+function Alert({ tone, icon, children }) {
+  return <div className={`alert alert-${tone}`} role={tone === "error" ? "alert" : "status"}><Icon name={icon} /><div>{children}</div></div>;
+}
+function PrimaryBtn({ onClick, disabled, icon, children, type = "button" }) {
+  return <button type={type} onClick={onClick} disabled={disabled} className="button button-primary">{icon && <Icon name={icon} />}{children}</button>;
+}
+function SecondaryBtn({ onClick, disabled, icon, children }) {
+  return <button type="button" disabled={disabled} onClick={onClick} className="button button-secondary">{icon && <Icon name={icon} />}{children}</button>;
+}
+function Loading() {
+  return <div className="loading" role="status"><span className="spinner" aria-hidden="true" /> Cargando…</div>;
+}
+function Empty({ icon, title, description }) {
+  return <div className="panel empty"><Icon name={icon} /><h3>{title}</h3>{description && <p>{description}</p>}</div>;
 }
 
-function Row2({ children }) {
-  return (
-    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-      {children}
-    </div>
-  );
+function Badge({ children, color, bg }) {
+  return <span className="badge" style={{ color, backgroundColor: bg }}>{children}</span>;
 }
-
-function Alert({ color, bg, icon, children }) {
-  return (
-    <div style={{
-      display: "flex", alignItems: "flex-start", gap: 10,
-      padding: "14px 16px", borderRadius: "var(--r-lg)",
-      background: bg, border: `1.5px solid ${color}33`,
-    }}>
-      <span className="material-symbols-outlined"
-        style={{ fontSize: 20, color, flexShrink: 0, marginTop: 1, fontVariationSettings: "'FILL' 1" }}>
-        {icon}
-      </span>
-      <span style={{ fontSize: 14, fontWeight: 700, color, lineHeight: 1.5 }}>{children}</span>
-    </div>
-  );
-}
-
-function TipoBtn({ o, selected, onClick }) {
-  return (
-    <button onClick={onClick} style={{
-      padding: "11px 12px", borderRadius: "var(--r-md)",
-      border: "2px solid", textAlign: "left",
-      borderColor: selected ? "var(--primary)" : "var(--outline)",
-      background: selected ? "var(--primary-soft)" : "var(--surface-low)",
-      color: selected ? "var(--primary)" : "var(--text-muted)",
-      fontSize: 13, fontWeight: 700, transition: "all 0.15s",
-      lineHeight: 1.3,
-    }}>
-      {o.label}
-    </button>
-  );
-}
-
-function PrimaryBtn({ onClick, disabled, icon, children }) {
-  return (
-    <button onClick={onClick} disabled={disabled} style={{
-      width: "100%", padding: "15px",
-      borderRadius: "var(--r-pill)",
-      background: disabled ? "var(--outline-strong)" : "var(--primary)",
-      color: "#fff", border: "none",
-      fontSize: 15, fontWeight: 800,
-      display: "flex", alignItems: "center", justifyContent: "center", gap: 8,
-      boxShadow: disabled ? "none" : "0 4px 18px rgba(16,74,240,0.30)",
-      transition: "all 0.2s",
-      cursor: disabled ? "not-allowed" : "pointer",
-    }}>
-      {icon && <span className="material-symbols-outlined" style={{ fontSize: 20 }}>{icon}</span>}
-      {children}
-    </button>
-  );
-}
-
-function SecondaryBtn({ onClick, icon, children }) {
-  return (
-    <button onClick={onClick} style={{
-      width: "100%", padding: "15px",
-      borderRadius: "var(--r-pill)",
-      background: "var(--surface)",
-      color: "var(--text-muted)",
-      border: "1.5px solid var(--outline)",
-      fontSize: 15, fontWeight: 800,
-      display: "flex", alignItems: "center", justifyContent: "center", gap: 8,
-    }}>
-      {icon && <span className="material-symbols-outlined" style={{ fontSize: 20 }}>{icon}</span>}
-      {children}
-    </button>
-  );
-}
-
 function ReportCardFull({ r }) {
-  const p = getPriority(r.prioridad);
+  const priority = getPriority(r.prioridad);
   const extraFields = Object.entries(r).filter(([key]) => !KNOWN_REPORT_FIELDS.includes(key));
-
   return (
-    <div style={{
-      background: "var(--surface-low)", borderRadius: "var(--r-lg)",
-      padding: "16px", border: "1.5px solid var(--outline)",
-      display: "flex", flexDirection: "column", gap: 12,
-    }}>
-      <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-        <div>
-          <div style={{ fontWeight: 900, fontSize: 16, color: "var(--text)", lineHeight: 1.3 }}>
-            {r.titulo || "Sin titulo"}
-          </div>
-          <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
-            {formatDate(r.fecha)}
-          </div>
+    <article className="report-card">
+      <header className="report-card-heading">
+        <div><h3>{r.titulo || "Sin título"}</h3><p className="muted">{formatDate(r.fecha)}</p></div>
+        <div className="badges">
+          {priority ? <Badge color={priority.color} bg={priority.bg}>{priority.label}</Badge> : <Badge color="var(--text-muted)" bg="var(--surface-low)">Por clasificar</Badge>}
+          <Badge>{getTypeLabel(r.tipo)}</Badge>
+          <Badge color="var(--text-secondary)" bg="var(--surface-low)">{r.estado || "Sin estado"}</Badge>
         </div>
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "flex-start" }}>
-          {p && (
-            <span style={{
-              fontSize: 11, fontWeight: 800, padding: "3px 9px",
-              borderRadius: "var(--r-pill)", background: p.bg, color: p.color,
-            }}>{p.label.toUpperCase()}</span>
-          )}
-          <span style={{
-            fontSize: 11, fontWeight: 700, padding: "3px 9px",
-            borderRadius: "var(--r-pill)", background: "var(--primary-soft)", color: "var(--primary)",
-          }}>{getTypeLabel(r.tipo)}</span>
-          <span style={{
-            fontSize: 11, fontWeight: 700, padding: "3px 9px",
-            borderRadius: "var(--r-pill)", background: "var(--green-soft)", color: "var(--green)",
-          }}>{r.estado || "sin estado"}</span>
-        </div>
-      </div>
-
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 8 }}>
-        <ReportDetail label="Nombre" value={r.nombre} />
-        <ReportDetail label="Email" value={r.email} />
-        <ReportDetail label="Tipo" value={getTypeLabel(r.tipo)} />
-        <ReportDetail label="Prioridad" value={p?.label || r.prioridad} />
-        <ReportDetail label="Estado" value={r.estado} />
-        <ReportDetail label="Dispositivo" value={r.dispositivo} />
-        <ReportDetail label="Version" value={r.version} />
-        <ReportDetail label="ID" value={r.id} />
-      </div>
-
-      <ReportDetail label="Descripcion" value={r.descripcion} large />
-      <ReportDetail label="Pasos para reproducirlo" value={r.pasos} large />
-
-      {extraFields.length > 0 && (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 8 }}>
-          {extraFields.map(([key, value]) => (
-            <ReportDetail key={key} label={key} value={value} />
-          ))}
-        </div>
-      )}
-    </div>
+      </header>
+      <dl className="report-detail-grid">
+        <ReportDetail label="Nombre" value={r.nombre} /><ReportDetail label="Email" value={r.email} />
+        <ReportDetail label="Tipo" value={getTypeLabel(r.tipo)} /><ReportDetail label="Prioridad" value={priority?.label || r.prioridad || "Por clasificar"} />
+        <ReportDetail label="Estado" value={r.estado} /><ReportDetail label="Dispositivo" value={r.dispositivo} />
+        <ReportDetail label="Versión" value={r.version} /><ReportDetail label="ID" value={r.id} />
+      </dl>
+      <dl className="report-detail-text">
+        <ReportDetail label="Descripción" value={r.descripcion} /><ReportDetail label="Pasos para reproducirlo" value={r.pasos} />
+        {extraFields.map(([key, value]) => <ReportDetail key={key} label={key} value={value} />)}
+      </dl>
+    </article>
   );
 }
-
-function ReportDetail({ label, value, large }) {
-  return (
-    <div style={{
-      background: "var(--surface)",
-      border: "1px solid var(--outline)",
-      borderRadius: "var(--r-md)",
-      padding: "10px 12px",
-      minWidth: 0,
-    }}>
-      <div style={{ fontSize: 11, fontWeight: 900, color: "var(--text-muted)", textTransform: "uppercase" }}>
-        {label}
-      </div>
-      <div style={{
-        marginTop: 4,
-        fontSize: 13,
-        color: "var(--text)",
-        lineHeight: 1.45,
-        whiteSpace: large ? "pre-wrap" : "normal",
-        overflowWrap: "anywhere",
-      }}>
-        {formatValue(value)}
-      </div>
-    </div>
-  );
+function ReportDetail({ label, value }) {
+  return <div className="report-detail"><dt>{label}</dt><dd>{formatValue(value)}</dd></div>;
 }
-
 function BugReportsTable({ reportes }) {
-  const cell = {
-    padding: "10px 12px",
-    borderBottom: "1px solid var(--outline)",
-    verticalAlign: "top",
-    fontSize: 12,
-    lineHeight: 1.45,
-  };
-  const head = {
-    ...cell,
-    color: "var(--text-muted)",
-    fontWeight: 900,
-    textTransform: "uppercase",
-    background: "var(--surface)",
-    position: "sticky",
-    top: 0,
-  };
-
+  const columns = ["Fecha", "Título", "Prioridad", "Estado", "Contacto", "Descripción", "Pasos", "Dispositivo", "Versión"];
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      <div>
-        <h4 style={{ fontSize: 16, fontWeight: 900, margin: 0 }}>Bugs en tabla</h4>
-        <p style={{ color: "var(--text-muted)", fontSize: 12, marginTop: 2 }}>
-          {reportes.length} reportes de tipo bug
-        </p>
-      </div>
-      {reportes.length === 0 ? (
-        <p style={{ color: "var(--text-muted)", textAlign: "center", padding: 32 }}>Sin bugs registrados.</p>
-      ) : (
-        <div style={{
-          overflowX: "auto",
-          border: "1.5px solid var(--outline)",
-          borderRadius: "var(--r-lg)",
-          background: "var(--surface-low)",
-        }}>
-          <table style={{ width: "100%", minWidth: 1100, borderCollapse: "collapse" }}>
-            <thead>
-              <tr>
-                <th style={head}>Fecha</th>
-                <th style={head}>Titulo</th>
-                <th style={head}>Prioridad</th>
-                <th style={head}>Estado</th>
-                <th style={head}>Contacto</th>
-                <th style={head}>Descripcion</th>
-                <th style={head}>Pasos</th>
-                <th style={head}>Dispositivo</th>
-                <th style={head}>Version</th>
-              </tr>
-            </thead>
-            <tbody>
-              {reportes.map((r) => {
-                const p = getPriority(r.prioridad);
-                return (
-                  <tr key={r.id}>
-                    <td style={cell}>{formatDate(r.fecha)}</td>
-                    <td style={{ ...cell, fontWeight: 800 }}>{formatValue(r.titulo)}</td>
-                    <td style={cell}>{p?.label || formatValue(r.prioridad)}</td>
-                    <td style={cell}>{formatValue(r.estado)}</td>
-                    <td style={cell}>{formatValue([r.nombre, r.email].filter(Boolean).join(" / "))}</td>
-                    <td style={{ ...cell, whiteSpace: "pre-wrap", minWidth: 220 }}>{formatValue(r.descripcion)}</td>
-                    <td style={{ ...cell, whiteSpace: "pre-wrap", minWidth: 220 }}>{formatValue(r.pasos)}</td>
-                    <td style={cell}>{formatValue(r.dispositivo)}</td>
-                    <td style={cell}>{formatValue(r.version)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+    <section className="admin-section">
+      <div className="section-heading"><h2>Bugs</h2><p>{reportes.length} reportes de tipo bug</p></div>
+      {reportes.length === 0 ? <Empty icon="bug-outline" title="Sin bugs registrados." /> : (
+        <>
+          <div className="bug-table" tabIndex={0} role="region" aria-label="Tabla de bugs; desliza para ver todas las columnas">
+            <table>
+              <thead><tr>{columns.map(c => <th scope="col" key={c}>{c}</th>)}</tr></thead>
+              <tbody>{reportes.map(r => {
+                const priority = getPriority(r.prioridad);
+                const values = [formatDate(r.fecha), formatValue(r.titulo), priority?.label || r.prioridad || "Por clasificar", formatValue(r.estado),
+                  formatValue([r.nombre, r.email].filter(Boolean).join(" / ")), formatValue(r.descripcion),
+                  formatValue(r.pasos), formatValue(r.dispositivo), formatValue(r.version)];
+                return <tr key={r.id}>{values.map((v, index) => <td key={columns[index]}>{v}</td>)}</tr>;
+              })}</tbody>
+            </table>
+          </div>
+          <div className="mobile-bug-list report-list">{reportes.map(r => <ReportCardFull key={r.id} r={r} />)}</div>
+        </>
       )}
-    </div>
+    </section>
   );
 }
-
 function AdminColabCard({ c, onEdit }) {
   return (
-    <div style={{
-      background: "var(--surface-low)", borderRadius: "var(--r-lg)",
-      padding: 14, border: "1.5px solid var(--outline)",
-      display: "flex", flexDirection: "column", gap: 8,
-    }}>
-      <div>
-        <div style={{ fontWeight: 800, fontSize: 14 }}>{c.nombre}</div>
-        <div style={{ fontSize: 12, color: "var(--primary)", fontWeight: 700, marginTop: 2 }}>{c.rol}</div>
-      </div>
-      {c.descripcion && <p style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.45 }}>{c.descripcion}</p>}
-      <button onClick={onEdit} style={{
-        alignSelf: "flex-start",
-        display: "flex", alignItems: "center", gap: 5,
-        padding: "7px 11px", borderRadius: "var(--r-pill)",
-        background: "var(--surface)", border: "1.5px solid var(--outline)",
-        color: "var(--primary)", fontSize: 12, fontWeight: 800,
-      }}>
-        <span className="material-symbols-outlined" style={{ fontSize: 15 }}>edit</span>
-        Editar
-      </button>
-    </div>
+    <article className="admin-colab-card">
+      <div className="person-heading"><Avatar person={c} /><div><h3>{c.nombre}</h3><p>{c.rol}</p></div></div>
+      {c.descripcion && <p className="muted">{c.descripcion}</p>}
+      <SecondaryBtn onClick={onEdit} icon="pencil-outline">Editar</SecondaryBtn>
+    </article>
   );
 }
-
 function ColabFormFields({ form, setForm }) {
+  const change = key => e => setForm(f => ({ ...f, [key]: e.target.value }));
   return (
     <>
       <Row2>
-        <Field label="Nombre *">
-          <input value={form.nombre} onChange={e => setForm(f => ({ ...f, nombre: e.target.value }))}
-            placeholder="Nombre completo" />
-        </Field>
-        <Field label="Rol *">
-          <input value={form.rol} onChange={e => setForm(f => ({ ...f, rol: e.target.value }))}
-            placeholder="Dev, Diseno, QA..." />
-        </Field>
+        <Field label="Nombre *"><input value={form.nombre} onChange={change("nombre")} placeholder="Nombre completo" /></Field>
+        <Field label="Rol *"><input value={form.rol} onChange={change("rol")} placeholder="Dev, Diseño, QA..." /></Field>
       </Row2>
-      <Field label="Descripcion (opcional)">
-        <textarea value={form.descripcion} onChange={e => setForm(f => ({ ...f, descripcion: e.target.value }))}
-          placeholder="En que contribuyo?" rows={2} />
-      </Field>
+      <Field label="Descripción (opcional)"><textarea value={form.descripcion} onChange={change("descripcion")} placeholder="¿En qué contribuyó?" rows={2} /></Field>
       <Row2>
-        <Field label="Usuario GitHub (opcional)">
-          <input value={form.github} onChange={e => setForm(f => ({ ...f, github: e.target.value }))}
-            placeholder="tuusuario" />
-        </Field>
-        <Field label="URL LinkedIn (opcional)">
-          <input value={form.linkedin} onChange={e => setForm(f => ({ ...f, linkedin: e.target.value }))}
-            placeholder="linkedin.com/in/..." />
-        </Field>
+        <Field label="Usuario GitHub (opcional)"><input value={form.github} onChange={change("github")} placeholder="tuusuario" /></Field>
+        <Field label="URL LinkedIn (opcional)"><input value={form.linkedin} onChange={change("linkedin")} placeholder="linkedin.com/in/..." /></Field>
       </Row2>
-      <Field label="URL de foto/avatar (opcional)">
-        <input value={form.avatar} onChange={e => setForm(f => ({ ...f, avatar: e.target.value }))}
-          placeholder="https://..." />
-      </Field>
+      <Field label="URL de foto/avatar (opcional)"><input value={form.avatar} onChange={change("avatar")} placeholder="https://..." /></Field>
     </>
   );
 }
-
-function ColabCard({ c, getInitials }) {
+function Avatar({ person }) {
+  const [failed, setFailed] = useState(false);
+  return person.avatar && !failed
+    ? <img className="avatar" src={person.avatar} alt="" onError={() => setFailed(true)} />
+    : <div className="avatar avatar-initials" aria-hidden="true">{getInitials(person.nombre || "?")}</div>;
+}
+function ColabCard({ c }) {
   return (
-    <div style={{
-      background: "var(--surface)", borderRadius: "var(--r-xl)",
-      padding: 20, border: "1.5px solid var(--outline)",
-      boxShadow: "0 2px 12px var(--shadow)",
-      transition: "transform 0.2s, box-shadow 0.2s",
-    }}
-      onMouseEnter={e => { e.currentTarget.style.transform = "translateY(-2px)"; e.currentTarget.style.boxShadow = "0 8px 24px var(--shadow-md)"; }}
-      onMouseLeave={e => { e.currentTarget.style.transform = ""; e.currentTarget.style.boxShadow = "0 2px 12px var(--shadow)"; }}
-    >
-      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 12 }}>
-        {c.avatar ? (
-          <img src={c.avatar} alt={c.nombre} style={{ width: 48, height: 48, borderRadius: "var(--r-md)", objectFit: "cover" }} />
-        ) : (
-          <div style={{
-            width: 48, height: 48, borderRadius: "var(--r-md)",
-            background: "var(--primary)", color: "#fff",
-            display: "flex", alignItems: "center", justifyContent: "center",
-            fontSize: 16, fontWeight: 900,
-          }}>{getInitials(c.nombre)}</div>
-        )}
-        <div>
-          <div style={{ fontWeight: 800, fontSize: 15, color: "var(--text)" }}>{c.nombre}</div>
-          <div style={{ fontSize: 12, fontWeight: 700, color: "var(--primary)", marginTop: 2 }}>{c.rol}</div>
-        </div>
-      </div>
-      {c.descripcion && (
-        <p style={{ margin: "0 0 12px", fontSize: 13, color: "var(--text-muted)", lineHeight: 1.6 }}>{c.descripcion}</p>
-      )}
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-        {c.github && (
-          <a href={`https://github.com/${c.github}`} target="_blank" rel="noreferrer" style={{
-            fontSize: 12, fontWeight: 700, textDecoration: "none",
-            padding: "5px 12px", borderRadius: "var(--r-pill)",
-            background: "var(--surface-low)", color: "var(--text)",
-            border: "1.5px solid var(--outline)", display: "flex", alignItems: "center", gap: 4,
-          }}>
-            <span className="material-symbols-outlined" style={{ fontSize: 14 }}>code</span>
-            GitHub
-          </a>
-        )}
-        {c.linkedin && (
-          <a href={c.linkedin} target="_blank" rel="noreferrer" style={{
-            fontSize: 12, fontWeight: 700, textDecoration: "none",
-            padding: "5px 12px", borderRadius: "var(--r-pill)",
-            background: "var(--primary-soft)", color: "var(--primary)",
-            border: "1.5px solid rgba(16,74,240,0.2)", display: "flex", alignItems: "center", gap: 4,
-          }}>
-            <span className="material-symbols-outlined" style={{ fontSize: 14 }}>person</span>
-            LinkedIn
-          </a>
-        )}
-      </div>
-    </div>
+    <article className="panel collaborator-card">
+      <div className="person-heading"><Avatar key={c.avatar || c.nombre} person={c} /><div><h3>{c.nombre}</h3><p>{c.rol}</p></div></div>
+      {c.descripcion && <p className="collaborator-description">{c.descripcion}</p>}
+      {(c.github || c.linkedin) && <div className="social-links">
+        {c.github && <a href={`https://github.com/${c.github}`} target="_blank" rel="noreferrer"><Icon name="logo-github" /> GitHub</a>}
+        {c.linkedin && <a href={c.linkedin} target="_blank" rel="noreferrer"><Icon name="logo-linkedin" /> LinkedIn</a>}
+      </div>}
+    </article>
   );
 }
