@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useId } from "react";
 import glyphs from "./iconGlyphs.json";
+import { emptyReport, emptyContact, buildReportPayload, buildContactPayload } from "./reportPayload";
 import { initializeApp } from "firebase/app";
 import {
   getFirestore, collection, addDoc, getDocs,
@@ -33,10 +34,6 @@ const PRIORIDAD_OPTIONS = [
   { value: "media", label: "Media", color: "var(--warning)", bg: "var(--warning-soft)" },
   { value: "alta",  label: "Alta",  color: "var(--error)", bg: "var(--error-soft)" },
 ];
-const initialForm = {
-  nombre: "", email: "", tipo: "", prioridad: "media",
-  titulo: "", descripcion: "", pasos: "", dispositivo: "", version: "",
-};
 const emptyColabForm = {
   nombre: "", rol: "", descripcion: "", github: "", linkedin: "", avatar: "",
 };
@@ -89,9 +86,13 @@ const getPriority = (prioridad) =>
 /* ── Main App ─────────────────────────────── */
 export default function App() {
   const [tab,           setTab]           = useState("reportes");
-  const [form,          setForm]          = useState(initialForm);
+  const [form, setForm] = useState(emptyReport);
+  const [contact, setContact] = useState(emptyContact);
+  const [reportStep, setReportStep] = useState("report");
+  const savedReport = useRef(null);
+  const submitting = useRef(false);
+  const stepHeading = useRef(null);
   const [sending,       setSending]       = useState(false);
-  const [success,       setSuccess]       = useState(false);
   const [error,         setError]         = useState("");
   const [reportes,      setReportes]      = useState([]);
   const [colaboradores, setColaboradores] = useState([]);
@@ -115,20 +116,64 @@ export default function App() {
   const handleChange = (e) =>
     setForm((f) => ({ ...f, [e.target.name]: e.target.value }));
 
+  useEffect(() => {
+    if (tab === "reportes" && reportStep !== "report") {
+      window.scrollTo({ top: 0, behavior: "auto" });
+      stepHeading.current?.focus({ preventScroll: true });
+    }
+  }, [tab, reportStep]);
+
   const handleSubmit = async () => {
-    if (!form.tipo || !form.titulo || !form.descripcion) {
-      setError("Completa los campos obligatorios: tipo, título y descripción.");
+    if (submitting.current || reportStep !== "report") return;
+    if (!form.tipo || !form.descripcion.trim()) {
+      setError("Selecciona el tipo de problema y cuéntanos qué ocurrió.");
       return;
     }
-    setSending(true); setError("");
+    submitting.current = true;
+    setSending(true);
+    setError("");
     try {
-      await addDoc(collection(db, "reportes"), {
-        ...form, fecha: serverTimestamp(), estado: "pendiente",
+      // Await the first Firestore write before requesting any contact data.
+      savedReport.current = await addDoc(collection(db, "reportes"), {
+        ...buildReportPayload(form), fecha: serverTimestamp(),
       });
-      setSuccess(true); setForm(initialForm);
-      setTimeout(() => setSuccess(false), 4000);
-    } catch { setError("Error al enviar. Intenta de nuevo."); }
-    setSending(false);
+      setForm(emptyReport);
+      setReportStep("contact");
+    } catch {
+      setError("No se pudo enviar el reporte. Intenta de nuevo.");
+    } finally {
+      submitting.current = false;
+      setSending(false);
+    }
+  };
+
+  function finishReport() {
+    savedReport.current = null;
+    setContact(emptyContact);
+    setError("");
+    setReportStep("thanks");
+  }
+
+  const handleContactSubmit = async () => {
+    if (submitting.current || reportStep !== "contact" || !savedReport.current) return;
+    const payload = buildContactPayload(contact);
+    if (!payload.nombre && !payload.email) {
+      finishReport();
+      return;
+    }
+    submitting.current = true;
+    setSending(true);
+    setError("");
+    try {
+      // Update only the two optional contact fields on the report just created.
+      await updateDoc(savedReport.current, payload);
+      finishReport();
+    } catch {
+      setError("Tu reporte ya está guardado. No pudimos guardar tus datos de contacto. Puedes reintentar u omitir este paso.");
+    } finally {
+      submitting.current = false;
+      setSending(false);
+    }
   };
 
   const fetchData = async (includeReports = true) => {
@@ -225,10 +270,12 @@ export default function App() {
     { key: "reportes", icon: "bug-outline", label: "Reportar problema" },
     { key: "colaboradores", icon: "people-outline", label: "Colaboradores" },
   ];
-  const title = tab === "reportes" ? "Reportar un problema" : "Colaboradores";
-  const description = tab === "reportes"
-    ? "Cuéntanos qué ocurrió para ayudarnos a mejorar RuTAMPICO."
-    : "Conoce a las personas que hacen posible RuTAMPICO.";
+  const title = tab === "colaboradores" ? "Colaboradores"
+    : reportStep === "report" ? "Reportar un problema" : "Reporte enviado";
+  const description = tab === "colaboradores"
+    ? "Conoce a las personas que hacen posible RuTAMPICO."
+    : reportStep === "report" ? "Cuéntanos qué ocurrió para ayudarnos a mejorar RuTAMPICO."
+    : "Tu reporte ya está guardado.";
 
   return (
     <div className="feedback-app">
@@ -262,16 +309,16 @@ export default function App() {
             <p>{description}</p>
           </div>
 
-          {tab === "reportes" && (
+          {tab === "reportes" && reportStep === "report" && (
             <div className="report-flow">
               <form className="panel report-form" noValidate onSubmit={(e) => { e.preventDefault(); handleSubmit(); }}>
                 <section className="form-section" aria-labelledby="report-details-heading">
                   <div className="section-heading">
-                    <h2 id="report-details-heading">Acerca del problema</h2>
-                    <p>Los campos con * son obligatorios.</p>
+                    <h2 id="report-details-heading">¿Qué problema encontraste?</h2>
+                    <p>Selecciona la opción que mejor lo describe.</p>
                   </div>
                   <fieldset className="choice-field">
-                    <legend>Tipo de reporte *</legend>
+                    <legend className="sr-only">Tipo de reporte (obligatorio)</legend>
                     <div className="type-grid">
                       {TIPO_OPTIONS.map(o => (
                         <button type="button" key={o.value}
@@ -284,62 +331,69 @@ export default function App() {
                       ))}
                     </div>
                   </fieldset>
-                  <fieldset className="choice-field">
-                    <legend>Prioridad</legend>
-                    <div className="priority-row">
-                      {PRIORIDAD_OPTIONS.map(o => (
-                        <button type="button" key={o.value} className="priority-option"
-                          aria-pressed={form.prioridad === o.value}
-                          style={{ "--priority-color": o.color, "--priority-bg": o.bg }}
-                          onClick={() => setForm(f => ({ ...f, prioridad: o.value }))}>
-                          <span className="priority-dot" />
-                          {o.label}
-                        </button>
-                      ))}
+                  <Field label="¿Qué ocurrió? *">
+                    <textarea name="descripcion" aria-required="true" value={form.descripcion} onChange={handleChange}
+                      placeholder="Describe qué pasó y qué esperabas que ocurriera." rows={3} />
+                  </Field>
+                  <details className="optional-details">
+                    <summary><span>Añadir detalles técnicos <small>(opcional)</small></span><Icon name="chevron-back" className="details-chevron" /></summary>
+                    <div className="optional-fields">
+                      <Field label="¿Cómo podemos reproducirlo? (opcional)">
+                        <textarea name="pasos" value={form.pasos} onChange={handleChange}
+                          placeholder={"1. Abrí la app\n2. Seleccioné la ruta...\n3. El error apareció cuando..."} rows={3} />
+                      </Field>
+                      <Row2>
+                        <Field label="Dispositivo (opcional)">
+                          <input name="dispositivo" value={form.dispositivo} onChange={handleChange} placeholder="iPhone 13, Samsung S21..." />
+                        </Field>
+                        <Field label="Versión de la app (opcional)">
+                          <input name="version" value={form.version} onChange={handleChange} placeholder="1.0.0" />
+                        </Field>
+                      </Row2>
                     </div>
-                  </fieldset>
-                  <Field label="Título del problema *">
-                    <input name="titulo" aria-required="true" value={form.titulo} onChange={handleChange} placeholder="Describe brevemente el problema" />
-                  </Field>
-                  <Field label="Descripción detallada *">
-                    <textarea name="descripcion" aria-required="true" value={form.descripcion} onChange={handleChange} placeholder="¿Qué pasó? ¿Qué esperabas que pasara?" rows={4} />
-                  </Field>
+                  </details>
                 </section>
-
-                <section className="form-section divided-section" aria-labelledby="device-heading">
-                  <div className="section-heading">
-                    <h2 id="device-heading">Información adicional</h2>
-                    <p>Estos datos pueden ayudar a encontrar la causa.</p>
-                  </div>
-                  <Field label="Pasos para reproducirlo (opcional)">
-                    <textarea name="pasos" value={form.pasos} onChange={handleChange} placeholder={"1. Abrí la app\n2. Seleccioné la ruta...\n3. El error apareció cuando..."} rows={3} />
-                  </Field>
-                  <Row2>
-                    <Field label="Dispositivo (opcional)">
-                      <input name="dispositivo" value={form.dispositivo} onChange={handleChange} placeholder="iPhone 13, Samsung S21..." />
-                    </Field>
-                    <Field label="Versión de la app (opcional)">
-                      <input name="version" value={form.version} onChange={handleChange} placeholder="1.0.0" />
-                    </Field>
-                  </Row2>
-                  <Row2>
-                    <Field label="Nombre (opcional)">
-                      <input name="nombre" value={form.nombre} onChange={handleChange} placeholder="Tu nombre" autoComplete="name" />
-                    </Field>
-                    <Field label="Email (opcional)">
-                      <input name="email" value={form.email} onChange={handleChange} placeholder="tu@email.com" type="email" autoComplete="email" />
-                    </Field>
-                  </Row2>
-                </section>
-                {success && <Alert tone="success" icon="checkmark-circle-outline">¡Reporte enviado! Gracias por ayudarnos a mejorar.</Alert>}
                 {error && <Alert tone="error" icon="alert-circle-outline">{error}</Alert>}
-
                 <div className="form-actions">
-                  <p className="muted"><Icon name="information-circle-outline" /> Los reportes son revisados por el equipo de RuTAMPICO.</p>
+                  <p className="muted"><Icon name="information-circle-outline" /> No se requieren datos personales.</p>
                   <PrimaryBtn type="submit" disabled={sending} icon="send">{sending ? "Enviando..." : "Enviar reporte"}</PrimaryBtn>
                 </div>
               </form>
             </div>
+          )}
+
+          {tab === "reportes" && reportStep === "contact" && (
+            <section className="panel feedback-step">
+              <div className="feedback-step-heading">
+                <div className="feedback-step-icon"><Icon name="checkmark-circle-outline" /></div>
+                <h2 ref={stepHeading} tabIndex={-1}>¿Podemos contactarte?</h2>
+                <p>Si necesitamos aclarar algún detalle, nos ayudaría contar con tus datos. Es completamente opcional.</p>
+              </div>
+              <form className="contact-form" onSubmit={e => { e.preventDefault(); handleContactSubmit(); }}>
+                <Field label="Nombre (opcional)">
+                  <input name="nombre" value={contact.nombre} onChange={e => setContact(c => ({ ...c, nombre: e.target.value }))}
+                    placeholder="Tu nombre" autoComplete="name" />
+                </Field>
+                <Field label="Correo electrónico (opcional)">
+                  <input name="email" value={contact.email} onChange={e => setContact(c => ({ ...c, email: e.target.value }))}
+                    placeholder="tu@email.com" type="email" autoComplete="email" />
+                </Field>
+                {error && <Alert tone="error" icon="alert-circle-outline">{error}</Alert>}
+                <div className="contact-actions">
+                  <SecondaryBtn disabled={sending} onClick={finishReport}>Omitir</SecondaryBtn>
+                  <PrimaryBtn type="submit" disabled={sending}>{sending ? "Guardando..." : "Guardar datos"}</PrimaryBtn>
+                </div>
+              </form>
+            </section>
+          )}
+
+          {tab === "reportes" && reportStep === "thanks" && (
+            <section className="panel feedback-step feedback-thanks">
+              <div className="feedback-step-icon"><Icon name="checkmark-circle-outline" /></div>
+              <h2 ref={stepHeading} tabIndex={-1}>¡Gracias por tus comentarios!</h2>
+              <p>Con ellos podemos mejorar RuTAMPICO.</p>
+              <SecondaryBtn onClick={() => { setError(""); setReportStep("report"); window.scrollTo({ top: 0, behavior: "auto" }); }}>Enviar otro reporte</SecondaryBtn>
+            </section>
           )}
 
           {tab === "colaboradores" && (
@@ -500,8 +554,8 @@ function Alert({ tone, icon, children }) {
 function PrimaryBtn({ onClick, disabled, icon, children, type = "button" }) {
   return <button type={type} onClick={onClick} disabled={disabled} className="button button-primary">{icon && <Icon name={icon} />}{children}</button>;
 }
-function SecondaryBtn({ onClick, icon, children }) {
-  return <button type="button" onClick={onClick} className="button button-secondary">{icon && <Icon name={icon} />}{children}</button>;
+function SecondaryBtn({ onClick, disabled, icon, children }) {
+  return <button type="button" disabled={disabled} onClick={onClick} className="button button-secondary">{icon && <Icon name={icon} />}{children}</button>;
 }
 function Loading() {
   return <div className="loading" role="status"><span className="spinner" aria-hidden="true" /> Cargando…</div>;
@@ -521,14 +575,14 @@ function ReportCardFull({ r }) {
       <header className="report-card-heading">
         <div><h3>{r.titulo || "Sin título"}</h3><p className="muted">{formatDate(r.fecha)}</p></div>
         <div className="badges">
-          {priority && <Badge color={priority.color} bg={priority.bg}>{priority.label}</Badge>}
+          {priority ? <Badge color={priority.color} bg={priority.bg}>{priority.label}</Badge> : <Badge color="var(--text-muted)" bg="var(--surface-low)">Por clasificar</Badge>}
           <Badge>{getTypeLabel(r.tipo)}</Badge>
           <Badge color="var(--text-secondary)" bg="var(--surface-low)">{r.estado || "Sin estado"}</Badge>
         </div>
       </header>
       <dl className="report-detail-grid">
         <ReportDetail label="Nombre" value={r.nombre} /><ReportDetail label="Email" value={r.email} />
-        <ReportDetail label="Tipo" value={getTypeLabel(r.tipo)} /><ReportDetail label="Prioridad" value={priority?.label || r.prioridad} />
+        <ReportDetail label="Tipo" value={getTypeLabel(r.tipo)} /><ReportDetail label="Prioridad" value={priority?.label || r.prioridad || "Por clasificar"} />
         <ReportDetail label="Estado" value={r.estado} /><ReportDetail label="Dispositivo" value={r.dispositivo} />
         <ReportDetail label="Versión" value={r.version} /><ReportDetail label="ID" value={r.id} />
       </dl>
@@ -554,7 +608,7 @@ function BugReportsTable({ reportes }) {
               <thead><tr>{columns.map(c => <th scope="col" key={c}>{c}</th>)}</tr></thead>
               <tbody>{reportes.map(r => {
                 const priority = getPriority(r.prioridad);
-                const values = [formatDate(r.fecha), formatValue(r.titulo), priority?.label || formatValue(r.prioridad), formatValue(r.estado),
+                const values = [formatDate(r.fecha), formatValue(r.titulo), priority?.label || r.prioridad || "Por clasificar", formatValue(r.estado),
                   formatValue([r.nombre, r.email].filter(Boolean).join(" / ")), formatValue(r.descripcion),
                   formatValue(r.pasos), formatValue(r.dispositivo), formatValue(r.version)];
                 return <tr key={r.id}>{values.map((v, index) => <td key={columns[index]}>{v}</td>)}</tr>;
